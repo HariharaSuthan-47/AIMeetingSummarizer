@@ -25,6 +25,16 @@ React, Python FastAPI, Whisper (speech-to-text), a speaker diarization service, 
 
 Setup steps and screenshots will be added here by the team.
 
+### Supabase database setup
+
+1. Create a Supabase project.
+2. Open **SQL Editor** and run `supabase/migrations/20261212000000_initial_meetmind_schema.sql`.
+3. Set `SUPABASE_URL` and `SUPABASE_KEY` in `.env`. For the FastAPI backend, prefer a service-role key on the server only; never expose it in the React app.
+4. Optionally set `SUPABASE_DEFAULT_USER_ID` to an existing auth user UUID. Without it, the backend tries to resolve the first auth user.
+5. Run `python -m pytest test_supabase.py -v` to verify that all required tables are reachable.
+
+The migration creates user-scoped tables for meetings, audio chunks, transcripts, bookmarks, summaries, action items, documents, document summaries, reports, and profiles. It also enables RLS and creates private `meeting-audio` and `meetmind-documents` storage buckets.
+
 ## React frontend
 
 The frontend is built with React and Vite. Install dependencies with `npm install`,

@@ -20,7 +20,7 @@ def main() -> None:
     port = os.getenv("PORT", "8000")
     print(f"[MeetMind AI] Starting FastAPI backend at http://localhost:{port} (Docs: http://localhost:{port}/docs)")
     subprocess.run(
-        [sys.executable, "-m", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", str(port), "--reload"],
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", str(port), "--reload"],
         cwd=str(root),
         check=True,
     )

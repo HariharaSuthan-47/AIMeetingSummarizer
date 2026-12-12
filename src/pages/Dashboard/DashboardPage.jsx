@@ -1,243 +1,208 @@
-import { useCallback, useEffect, useState } from "react";
-import { Link, useOutletContext } from "react-router-dom";
-import { Calendar, Clock, Sparkles } from "lucide-react";
-import StatCard from "@/components/dashboard/StatCard";
-import QuickActionsCard from "@/components/dashboard/QuickActionsCard";
-import RecentSummariesCard from "@/components/dashboard/RecentSummariesCard";
-import ActivityChart from "@/components/analytics/ActivityChart";
-import GlassCard from "@/components/common/GlassCard";
-import Badge from "@/components/common/Badge";
-import LoadingSpinner from "@/components/common/LoadingSpinner";
-import ErrorBanner from "@/components/common/ErrorBanner";
-import EmptyState from "@/components/common/EmptyState";
-import { analyticsService } from "@/services/analyticsService";
-import { meetingsService } from "@/services/meetingsService";
-import { formatDate, formatDuration } from "@/utils/formatters";
+import React, { useEffect, useMemo } from "react";
+import { Link } from "react-router-dom";
+import {
+  Mic,
+  Upload,
+  FolderOpen,
+  Clock,
+  Users,
+  Sparkles,
+  ArrowRight,
+  CheckCircle2,
+  Activity,
+} from "lucide-react";
+import { useMeetingContext } from "../../context/MeetingContext";
+import { formatDate, formatDuration } from "../../utils/formatters";
 
 export default function DashboardPage() {
-  const { searchQuery = "" } = useOutletContext() || {};
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [overview, setOverview] = useState({
-    totalMeetings: 0,
-    totalRecordingHours: 0,
-    totalTranscripts: 0,
-    pendingActionItems: 0,
-    activitySeries: [],
-  });
-  const [recentMeetings, setRecentMeetings] = useState([]);
-  const [upcomingMeetings, setUpcomingMeetings] = useState([]);
-  const [recentSummaries, setRecentSummaries] = useState([]);
-
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [statsRes, meetingsRes] = await Promise.all([
-        analyticsService.getOverview("30d"),
-        meetingsService.list({ limit: 12 }),
-      ]);
-
-      const list = Array.isArray(meetingsRes) ? meetingsRes : meetingsRes?.items || [];
-      setOverview({
-        totalMeetings: statsRes?.total_meetings ?? list.length,
-        totalRecordingHours: statsRes?.total_recording_hours ?? 0,
-        totalTranscripts: statsRes?.total_transcripts ?? 0,
-        pendingActionItems: statsRes?.pending_action_items ?? 0,
-        activitySeries: statsRes?.activity_series || [],
-      });
-
-      setRecentMeetings(list.filter((m) => m.status !== "upcoming").slice(0, 5));
-      setUpcomingMeetings(list.filter((m) => m.status === "upcoming").slice(0, 4));
-      setRecentSummaries(
-        list
-          .filter((m) => m.summary_preview || m.overview)
-          .map((m) => ({
-            id: m.id,
-            title: m.title,
-            shortSummary: m.summary_preview || m.overview,
-            language: m.language || "EN",
-            createdAt: m.date || m.created_at,
-          }))
-      );
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const {
+    meetingsList,
+    meetingsLoading,
+    fetchMeetings,
+    activeMeeting,
+    backendStatus,
+  } = useMeetingContext();
 
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    fetchMeetings("");
+  }, [fetchMeetings]);
 
-  const filteredRecent = recentMeetings.filter((m) =>
-    !searchQuery.trim() ? true : m.title?.toLowerCase().includes(searchQuery.trim().toLowerCase())
-  );
+  const stats = useMemo(() => {
+    const totalMeetings = meetingsList.length;
+    const totalSeconds = meetingsList.reduce(
+      (acc, m) => acc + (Number(m.duration_seconds) || 0),
+      0
+    );
+    const summarizedCount = meetingsList.filter((m) => Boolean(m.summary)).length;
+    const uploadedCount = meetingsList.filter((m) => m.source_type === "upload").length;
+    const speakerSet = new Set();
+    meetingsList.forEach((m) =>
+      (m.detected_speakers || []).forEach((s) => speakerSet.add(s))
+    );
 
-  if (loading) return <LoadingSpinner label="Syncing workspace analytics..." fullHeight />;
+    return {
+      totalMeetings,
+      totalSeconds,
+      summarizedCount,
+      uploadedCount,
+      uniqueSpeakers: speakerSet.size,
+    };
+  }, [meetingsList]);
+
+  const recentMeetings = useMemo(() => meetingsList.slice(0, 5), [meetingsList]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-      <div>
-        <h1 style={{ margin: 0, fontSize: "clamp(1.5rem, 2.5vw, 2.05rem)", letterSpacing: "-0.03em" }}>
-          Dashboard
-        </h1>
-        <p style={{ margin: "0.2rem 0 0", fontSize: "0.88rem", color: "var(--text-secondary)" }}>
-          Real-time overview of recordings, transcripts, action items, and AI summaries.
-        </p>
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div>
+          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            Workspace Overview
+          </span>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+            MeetMind AI Dashboard
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Monitor live sessions, uploaded recordings, speaker analytics, and executive summaries.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            to="/"
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition hover:brightness-110"
+          >
+            <Mic className="h-4 w-4" />
+            {activeMeeting ? "Resume Live Studio" : "Capture / Upload"}
+          </Link>
+          <Link
+            to="/meetings"
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300/80 bg-white/80 px-4 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <FolderOpen className="h-4 w-4" />
+            All Meetings
+          </Link>
+        </div>
       </div>
 
-      {error ? (
-        <ErrorBanner
-          title="Could Not Load Dashboard Metrics"
-          message={`${error} — Connect FastAPI endpoints /analytics/overview and /meetings to populate live metrics.`}
-          onRetry={loadDashboard}
-        />
-      ) : null}
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-          gap: "0.9rem",
-        }}
-      >
+      {/* KPI Cards Grid */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          hero
-          title="Total Meetings"
-          value={overview.totalMeetings}
-          subtitle="Recorded & imported sessions"
-          to="/meetings"
+          label="Total Meetings"
+          value={stats.totalMeetings}
+          subtext={`${stats.uploadedCount} uploaded • ${
+            stats.totalMeetings - stats.uploadedCount
+          } live`}
+          icon={FolderOpen}
         />
         <StatCard
-          title="Total Recording Hours"
-          value={`${overview.totalRecordingHours}h`}
-          subtitle="Cumulative audio duration"
-          to="/analytics"
+          label="Processed Audio"
+          value={formatDuration(stats.totalSeconds)}
+          subtext="Cumulative duration"
+          icon={Clock}
         />
         <StatCard
-          title="Total Transcripts"
-          value={overview.totalTranscripts}
-          subtitle="Generated & streamed captions"
-          to="/live-transcription"
+          label="AI Summaries"
+          value={stats.summarizedCount}
+          subtext="Structured reports ready"
+          icon={Sparkles}
         />
         <StatCard
-          title="Pending Action Items"
-          value={overview.pendingActionItems}
-          subtitle="Open follow-up tasks"
-          to="/action-items"
+          label="Detected Speakers"
+          value={stats.uniqueSpeakers}
+          subtext={`Backend: ${backendStatus}`}
+          icon={Users}
         />
       </div>
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-          gap: "1rem",
-        }}
-      >
-        <ActivityChart data={overview.activitySeries} title="Productivity & Meeting Activity" />
-        <QuickActionsCard />
-      </div>
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-          gap: "1rem",
-        }}
-      >
-        <GlassCard style={{ display: "flex", flexDirection: "column", gap: "0.8rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2 style={{ margin: 0, fontSize: "1.05rem", fontWeight: 600 }}>Recent Meetings</h2>
-            <Link to="/meetings" style={{ fontSize: "0.82rem", color: "var(--mm-400)", textDecoration: "none" }}>
-              View all
-            </Link>
+      {/* Recent Meetings Panel */}
+      <div className="liquid-glass rounded-2xl p-5 sm:p-6">
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-indigo-500" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              Recent Meetings
+            </h2>
           </div>
+          <Link
+            to="/meetings"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+          >
+            View all <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
 
-          {filteredRecent.length === 0 ? (
-            <EmptyState
-              title="No recent meetings found"
-              description="Record audio, upload a file, or start your FastAPI backend."
-            />
-          ) : (
-            <div style={{ display: "grid", gap: "0.6rem" }}>
-              {filteredRecent.map((m) => (
-                <Link
-                  key={m.id}
-                  to={`/meetings/${m.id}`}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "0.75rem",
-                    padding: "0.75rem 0.9rem",
-                    borderRadius: "var(--radius-sm)",
-                    background: "rgba(255,255,255,0.03)",
-                    border: "1px solid var(--border-subtle)",
-                    textDecoration: "none",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <div>
-                    <strong style={{ display: "block", fontSize: "0.9rem" }}>{m.title}</strong>
-                    <span style={{ fontSize: "0.76rem", color: "var(--text-muted)" }}>
-                      {formatDate(m.date || m.created_at)} • <Clock size={12} style={{ display: "inline", verticalAlign: "-1px" }} />{" "}
-                      {formatDuration(m.duration_seconds || 0)}
-                    </span>
-                  </div>
-                  <Badge tone="primary">{m.status || "ready"}</Badge>
-                </Link>
-              ))}
-            </div>
-          )}
-        </GlassCard>
-
-        <GlassCard style={{ display: "flex", flexDirection: "column", gap: "0.8rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2 style={{ margin: 0, fontSize: "1.05rem", fontWeight: 600 }}>Upcoming Meetings</h2>
-            <Link to="/calendar" style={{ fontSize: "0.82rem", color: "var(--mm-400)", textDecoration: "none" }}>
-              Calendar
-            </Link>
+        {meetingsLoading && meetingsList.length === 0 ? (
+          <div className="py-10 text-center text-sm text-slate-500">
+            Loading workspace activity...
           </div>
-
-          {upcomingMeetings.length === 0 ? (
-            <EmptyState
-              icon={Calendar}
-              title="No upcoming sessions scheduled"
-              description="Schedule a new meeting from the Calendar page."
-            />
-          ) : (
-            <div style={{ display: "grid", gap: "0.6rem" }}>
-              {upcomingMeetings.map((u) => (
-                <div
-                  key={u.id}
-                  style={{
-                    padding: "0.75rem 0.9rem",
-                    borderRadius: "var(--radius-sm)",
-                    background: "rgba(255,255,255,0.03)",
-                    border: "1px solid var(--border-subtle)",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                  }}
-                >
-                  <div>
-                    <strong style={{ display: "block", fontSize: "0.9rem" }}>{u.title}</strong>
-                    <span style={{ fontSize: "0.76rem", color: "var(--text-secondary)" }}>
-                      {formatDate(u.date || u.scheduled_at)}
+        ) : recentMeetings.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300/80 p-8 text-center dark:border-slate-800">
+            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+              No meetings recorded yet
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Launch Studio to record live audio or upload an MP3, WAV, M4A, MP4, or WEBM file.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
+            {recentMeetings.map((m) => (
+              <Link
+                key={m.id}
+                to={`/meetings/${m.id}`}
+                className="flex flex-col justify-between gap-3 py-3.5 transition hover:bg-slate-100/50 dark:hover:bg-slate-800/40 sm:flex-row sm:items-center sm:rounded-xl sm:px-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                      {m.title}
                     </span>
+                    <span className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-300">
+                      {m.status}
+                    </span>
+                    {m.source_type === "upload" && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-purple-500/30 bg-purple-500/10 px-2 py-0.5 text-[11px] font-medium text-purple-600 dark:text-purple-300">
+                        <Upload className="h-3 w-3" /> Upload
+                      </span>
+                    )}
+                    {m.summary && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 className="h-3 w-3" /> Summary
+                      </span>
+                    )}
                   </div>
-                  <Badge tone="info">Scheduled</Badge>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {formatDate(m.created_at)} • {formatDuration(m.duration_seconds)} •{" "}
+                    {(m.detected_speakers || []).length} speaker(s)
+                  </p>
                 </div>
-              ))}
-            </div>
-          )}
-        </GlassCard>
-      </div>
 
-      <RecentSummariesCard summaries={recentSummaries} />
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                  Open <ArrowRight className="h-3.5 w-3.5" />
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StatCard({ label, value, subtext, icon: Icon }) {
+  return (
+    <div className="liquid-glass rounded-2xl p-5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          {label}
+        </span>
+        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+          <Icon className="h-4 w-4" />
+        </div>
+      </div>
+      <div className="mt-3 text-2xl font-bold text-slate-900 dark:text-white">{value}</div>
+      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{subtext}</p>
     </div>
   );
 }

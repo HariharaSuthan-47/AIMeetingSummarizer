@@ -1,99 +1,305 @@
-from typing import Any, Optional
-from supabase import Client, create_client
+import json
+import logging
+import os
+import threading
+from typing import Any, List, Optional
+
+from app.api.schemas import MeetingRecord, MeetingStatus, StructuredSummary, TranscriptSegment
 from app.config import settings
 
-AUDIO_CONTENT_TYPES = {
-    "wav": "audio/wav",
-    "mp3": "audio/mpeg",
-    "m4a": "audio/mp4",
-    "mp4": "audio/mp4",
-    "ogg": "audio/ogg",
-    "webm": "audio/webm",
-    "aac": "audio/aac",
-    "flac": "audio/flac",
-}
+logger = logging.getLogger("meetmind.storage")
 
 
-class SupabaseStore:
-    def __init__(
-        self,
-        supabase_url: Optional[str] = None,
-        service_role_key: Optional[str] = None,
-        bucket_name: Optional[str] = None,
-    ):
-        self._client: Optional[Client] = None
-        self._url = supabase_url if supabase_url is not None else getattr(settings, "SUPABASE_URL", None)
-        self._key = (
-            service_role_key
-            if service_role_key is not None
-            else getattr(settings, "SUPABASE_SERVICE_ROLE_KEY", None)
-        )
-        self._bucket = (
-            bucket_name
-            if bucket_name is not None
-            else getattr(settings, "SUPABASE_STORAGE_BUCKET", "meeting-audio")
-        )
+class StorageService:
+    def __init__(self):
+        self._file_lock = threading.Lock()
+        self.supabase = None
+        self._default_user_id: Optional[str] = os.getenv("SUPABASE_DEFAULT_USER_ID") or None
+        if settings.SUPABASE_URL.strip() and settings.SUPABASE_KEY.strip():
+            try:
+                from supabase import create_client
+
+                self.supabase = create_client(
+                    settings.SUPABASE_URL.strip(), settings.SUPABASE_KEY.strip()
+                )
+                logger.info("Connected to Supabase persistence.")
+            except Exception as e:
+                logger.warning(f"Supabase init failed, using local JSON fallback: {e}")
+
+        if not settings.LOCAL_DB_FILE.exists():
+            settings.LOCAL_DB_FILE.write_text("{}", encoding="utf-8")
 
     @property
-    def client(self) -> Optional[Client]:
-        if self._client is None and self._url and self._key:
-            self._client = create_client(self._url, self._key)
-        return self._client
+    def client(self):
+        return self.supabase
 
-    @staticmethod
-    def _clean_segment(value: str) -> str:
-        return value.strip().strip("/").replace("..", "")
+    def _resolve_user_id(self) -> Optional[str]:
+        if self._default_user_id:
+            return self._default_user_id
+        if not self.supabase:
+            return None
+        try:
+            users = self.supabase.auth.admin.list_users()
+            if users:
+                self._default_user_id = str(users[0].id)
+                return self._default_user_id
+        except Exception as e:
+            logger.debug(f"Could not resolve default Supabase auth user: {e}")
+        return None
 
-    @staticmethod
-    def _normalize_ext(ext: str) -> str:
-        cleaned = (ext or "wav").strip().lstrip(".").lower()
-        return cleaned or "wav"
+    def _read_local(self) -> dict:
+        try:
+            return json.loads(settings.LOCAL_DB_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
 
-    def upload_private_audio(
-        self,
-        user_id: str,
-        meeting_id: str,
-        file_bytes: bytes,
-        ext: str = "wav",
-    ) -> str:
-        safe_user = self._clean_segment(user_id)
-        safe_meeting = self._clean_segment(meeting_id)
-        safe_ext = self._normalize_ext(ext)
-        storage_path = f"{safe_user}/{safe_meeting}.{safe_ext}"
-
-        if not self.client:
-            return f"local://{storage_path}"
-
-        content_type = AUDIO_CONTENT_TYPES.get(safe_ext, "application/octet-stream")
-        self.client.storage.from_(self._bucket).upload(
-            path=storage_path,
-            file=file_bytes,
-            file_options={"content-type": content_type, "upsert": "true"},
+    def _write_local(self, data: dict) -> None:
+        settings.LOCAL_DB_FILE.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
         )
-        return storage_path
 
-    def get_signed_audio_url(
-        self,
-        storage_path: Optional[str],
-        expires_in: int = 3600,
-    ) -> Optional[str]:
-        if not self.client or not storage_path or storage_path.startswith("local://"):
+    @staticmethod
+    def _record_from_supabase_row(row: dict[str, Any]) -> Optional[MeetingRecord]:
+        analytics = row.get("analytics")
+        if isinstance(analytics, dict) and isinstance(analytics.get("meeting_record"), dict):
+            return MeetingRecord(**analytics["meeting_record"])
+
+        # Fallback for legacy relational rows without analytics.meeting_record
+        if not row.get("id") or not row.get("title"):
             return None
 
-        clean_path = storage_path.strip().lstrip("/")
-        res: Any = self.client.storage.from_(self._bucket).create_signed_url(
-            clean_path, expires_in
+        raw_status = str(row.get("status") or MeetingStatus.READY.value)
+        status_map = {s.value.lower(): s for s in MeetingStatus}
+        status = status_map.get(raw_status.lower(), MeetingStatus.READY)
+
+        summary = None
+        if row.get("short_summary") or row.get("detailed_summary"):
+            key_points = row.get("key_points") if isinstance(row.get("key_points"), list) else []
+            summary = StructuredSummary(
+                meeting_title=row["title"],
+                meeting_date=str(row.get("created_at") or "")[:10],
+                meeting_duration=f"{int(round(float(row.get('duration_seconds') or 0)))}s",
+                participants=[],
+                meeting_overview=row.get("short_summary") or "",
+                main_discussion_points=[str(p) for p in key_points],
+                important_topics=[],
+                decisions_made=[],
+                action_items=[],
+                task_assignments=[],
+                deadlines=[],
+                important_questions=[],
+                pending_issues=[],
+                final_meeting_summary=row.get("detailed_summary") or "",
+            )
+
+        created_at = str(row.get("created_at") or "")
+        return MeetingRecord(
+            id=str(row["id"]),
+            title=str(row["title"]),
+            created_at=created_at,
+            updated_at=created_at,
+            status=status,
+            duration_seconds=float(row.get("duration_seconds") or 0.0),
+            language=str(row.get("language") or "auto"),
+            enable_noise_reduction=bool(
+                True if row.get("audio_enhanced") is None else row.get("audio_enhanced")
+            ),
+            combined_raw_audio=row.get("audio_storage_path"),
+            summary=summary,
         )
-        if isinstance(res, dict):
-            return res.get("signedURL") or res.get("signedUrl") or res.get("signed_url")
-        return getattr(res, "signed_url", None) or getattr(res, "signedURL", None)
 
-    def delete_private_audio(self, storage_path: Optional[str]) -> None:
-        if not self.client or not storage_path or storage_path.startswith("local://"):
+    def _sync_transcript_segments(self, meeting: MeetingRecord, user_id: str) -> None:
+        if not self.supabase:
             return
+        try:
+            self.supabase.table("transcript_segments").delete().eq(
+                "meeting_id", meeting.id
+            ).execute()
+            if not meeting.transcript:
+                return
+            rows = [
+                {
+                    "id": seg.id,
+                    "meeting_id": meeting.id,
+                    "user_id": user_id,
+                    "speaker_label": seg.speaker,
+                    "speaker_name": seg.speaker,
+                    "start_time": seg.start_time,
+                    "end_time": seg.end_time,
+                    "text": seg.text,
+                    "language": seg.language,
+                }
+                for seg in meeting.transcript
+            ]
+            self.supabase.table("transcript_segments").insert(rows).execute()
+        except Exception as e:
+            logger.warning(f"Supabase transcript_segments sync skipped: {e}")
 
-        clean_path = storage_path.strip().lstrip("/")
-        self.client.storage.from_(self._bucket).remove([clean_path])
+    def save_meeting(self, meeting: MeetingRecord) -> MeetingRecord:
+        payload = meeting.model_dump()
+        with self._file_lock:
+            db = self._read_local()
+            db[meeting.id] = payload
+            self._write_local(db)
+
+        if self.supabase:
+            user_id = self._resolve_user_id()
+            if not user_id:
+                logger.warning("Supabase meeting sync skipped: no auth user available for user_id FK.")
+                return meeting
+            try:
+                row = {
+                    "id": meeting.id,
+                    "user_id": user_id,
+                    "title": meeting.title,
+                    "language": meeting.language,
+                    "duration_seconds": meeting.duration_seconds,
+                    "audio_storage_path": meeting.combined_raw_audio,
+                    "audio_enhanced": bool(
+                        meeting.combined_enhanced_audio or meeting.enable_noise_reduction
+                    ),
+                    "status": meeting.status.value,
+                    "short_summary": meeting.summary.meeting_overview if meeting.summary else None,
+                    "detailed_summary": (
+                        meeting.summary.final_meeting_summary if meeting.summary else None
+                    ),
+                    "key_points": (
+                        meeting.summary.main_discussion_points if meeting.summary else None
+                    ),
+                    "analytics": {"meeting_record": payload},
+                    "created_at": meeting.created_at,
+                }
+                self.supabase.table("meetings").upsert(row).execute()
+                if meeting.status in (MeetingStatus.COMPLETED, MeetingStatus.FAILED) or meeting.transcript:
+                    self._sync_transcript_segments(meeting, user_id)
+            except Exception as e:
+                logger.warning(f"Supabase upsert failed (saved locally): {e}")
+
+        return meeting
+
+    def list_meetings(self, search: Optional[str] = None) -> List[MeetingRecord]:
+        records_by_id: dict[str, MeetingRecord] = {}
+
+        with self._file_lock:
+            db = self._read_local()
+        for item in db.values():
+            try:
+                rec = MeetingRecord(**item)
+                records_by_id[rec.id] = rec
+            except Exception as e:
+                logger.warning(f"Skipped malformed local meeting entry: {e}")
+
+        if self.supabase:
+            try:
+                res = (
+                    self.supabase.table("meetings")
+                    .select(
+                        "id, title, language, duration_seconds, audio_storage_path, "
+                        "audio_enhanced, status, short_summary, detailed_summary, "
+                        "key_points, analytics, created_at"
+                    )
+                    .order("created_at", desc=True)
+                    .execute()
+                )
+                for row in res.data or []:
+                    try:
+                        rec = self._record_from_supabase_row(row)
+                        if rec:
+                            records_by_id.setdefault(rec.id, rec)
+                    except Exception as e:
+                        logger.warning(f"Skipped malformed Supabase meeting entry: {e}")
+            except Exception as e:
+                logger.warning(f"Supabase list fallback to local: {e}")
+
+        records = list(records_by_id.values())
+        records.sort(key=lambda m: m.created_at, reverse=True)
+
+        if search:
+            q = search.strip().lower()
+            records = [m for m in records if q in m.title.lower()]
+
+        return records
+
+    def get_meeting(self, meeting_id: str) -> Optional[MeetingRecord]:
+        if self.supabase:
+            try:
+                res = (
+                    self.supabase.table("meetings")
+                    .select(
+                        "id, title, language, duration_seconds, audio_storage_path, "
+                        "audio_enhanced, status, short_summary, detailed_summary, "
+                        "key_points, analytics, created_at"
+                    )
+                    .eq("id", meeting_id)
+                    .limit(1)
+                    .execute()
+                )
+                if res.data:
+                    rec = self._record_from_supabase_row(res.data[0])
+                    if rec:
+                        if not rec.transcript:
+                            seg_res = (
+                                self.supabase.table("transcript_segments")
+                                .select("*")
+                                .eq("meeting_id", meeting_id)
+                                .order("start_time")
+                                .execute()
+                            )
+                            if seg_res.data:
+                                rec.transcript = [
+                                    TranscriptSegment(
+                                        id=str(s["id"]),
+                                        chunk_index=0,
+                                        start_time=float(s.get("start_time") or 0.0),
+                                        end_time=float(s.get("end_time") or 0.0),
+                                        speaker=s.get("speaker_name")
+                                        or s.get("speaker_label")
+                                        or "Speaker 1",
+                                        text=s.get("text") or "",
+                                        language=s.get("language") or "en",
+                                    )
+                                    for s in seg_res.data
+                                ]
+                        return rec
+            except Exception as e:
+                logger.warning(f"Supabase get fallback to local: {e}")
+
+        with self._file_lock:
+            db = self._read_local()
+        if meeting_id in db:
+            return MeetingRecord(**db[meeting_id])
+        return None
+
+    def delete_meeting(self, meeting_id: str) -> bool:
+        with self._file_lock:
+            db = self._read_local()
+            existed = meeting_id in db
+            if existed:
+                del db[meeting_id]
+                self._write_local(db)
+
+        if self.supabase:
+            try:
+                for child_table in ("transcript_segments", "action_items", "summaries", "reports"):
+                    try:
+                        self.supabase.table(child_table).delete().eq(
+                            "meeting_id", meeting_id
+                        ).execute()
+                    except Exception:
+                        pass
+                res = (
+                    self.supabase.table("meetings")
+                    .delete()
+                    .eq("id", meeting_id)
+                    .execute()
+                )
+                if res.data:
+                    existed = True
+            except Exception as e:
+                logger.warning(f"Supabase delete failed: {e}")
+
+        return existed
 
 
-supabase_store = SupabaseStore()
+storage_service = StorageService()
+supabase_store = storage_service

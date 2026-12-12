@@ -1,54 +1,161 @@
-from threading import Lock
-from typing import Any, Dict, List, Optional
+import logging
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List
+
+import librosa
+import numpy as np
+import soundfile as sf
 
 from app.config import settings
 
+logger = logging.getLogger("meetmind.diarization")
 
-class SpeakerDiarizationService:
-    def __init__(self) -> None:
-        self._pipeline: Optional[Any] = None
-        self._pipeline_lock = Lock()
 
-    def _get_pipeline(self) -> Optional[Any]:
-        if not settings.ENABLE_DIARIZATION or not settings.HF_TOKEN:
-            return None
-        if self._pipeline is None:
-            with self._pipeline_lock:
-                if self._pipeline is None:
-                    from pyannote.audio import Pipeline
+@dataclass
+class DiarizationTurn:
+    start: float
+    end: float
+    speaker: str
 
-                    self._pipeline = Pipeline.from_pretrained(
-                        "pyannote/speaker-diarization-3.1",
-                        use_auth_token=settings.HF_TOKEN,
+
+class DiarizationService:
+    def __init__(self):
+        self._pyannote_pipeline = None
+        self._pyannote_initialized = False
+        self._init_lock = threading.Lock()
+        self._meeting_centroids: Dict[str, List[np.ndarray]] = {}
+        self._meeting_pyannote_map: Dict[str, Dict[str, str]] = {}
+
+    def _ensure_pyannote(self) -> None:
+        if self._pyannote_initialized:
+            return
+        with self._init_lock:
+            if self._pyannote_initialized:
+                return
+            self._pyannote_initialized = True
+            self._init_pyannote()
+
+    def _init_pyannote(self) -> None:
+        if not getattr(settings, "ENABLE_DIARIZATION", False):
+            logger.info("Pyannote diarization disabled; using acoustic speaker embedding tracker.")
+            return
+        token = (settings.HF_TOKEN or "").strip()
+        if not token:
+            logger.info("HF_TOKEN not set; using acoustic speaker embedding tracker.")
+            return
+        try:
+            from pyannote.audio import Pipeline
+
+            try:
+                self._pyannote_pipeline = Pipeline.from_pretrained(
+                    "pyannote/speaker-diarization-3.1",
+                    token=token,
+                )
+            except TypeError:
+                self._pyannote_pipeline = Pipeline.from_pretrained(
+                    "pyannote/speaker-diarization-3.1",
+                    use_auth_token=token,
+                )
+            logger.info("Loaded pyannote/speaker-diarization-3.1 pipeline.")
+        except Exception as exc:
+            logger.warning(f"Pyannote unavailable, falling back to acoustic clustering: {exc}")
+            self._pyannote_pipeline = None
+
+    def reset_meeting(self, meeting_id: str) -> None:
+        self._meeting_centroids.pop(meeting_id, None)
+        self._meeting_pyannote_map.pop(meeting_id, None)
+
+    def _match_or_register_speaker(self, meeting_id: str, embedding: np.ndarray) -> str:
+        centroids = self._meeting_centroids.setdefault(meeting_id, [])
+        norm = np.linalg.norm(embedding)
+        if norm > 0:
+            embedding = embedding / norm
+
+        if not centroids:
+            centroids.append(embedding)
+            return "Speaker 1"
+
+        similarities = [float(np.dot(embedding, c)) for c in centroids]
+        best_idx = int(np.argmax(similarities))
+        best_sim = similarities[best_idx]
+
+        if best_sim >= 0.88 or len(centroids) >= 8:
+            centroids[best_idx] = 0.8 * centroids[best_idx] + 0.2 * embedding
+            centroids[best_idx] /= np.linalg.norm(centroids[best_idx]) + 1e-8
+            return f"Speaker {best_idx + 1}"
+
+        centroids.append(embedding)
+        return f"Speaker {len(centroids)}"
+
+    def diarize_chunk(
+        self, wav_path: Path, meeting_id: str, chunk_offset: float
+    ) -> List[DiarizationTurn]:
+        self._ensure_pyannote()
+        if self._pyannote_pipeline is not None:
+            try:
+                diarization = self._pyannote_pipeline(str(wav_path))
+                turns: List[DiarizationTurn] = []
+                label_map = self._meeting_pyannote_map.setdefault(meeting_id, {})
+                for turn, _, raw_speaker in diarization.itertracks(yield_label=True):
+                    if raw_speaker not in label_map:
+                        label_map[raw_speaker] = f"Speaker {len(label_map) + 1}"
+                    turns.append(
+                        DiarizationTurn(
+                            start=round(chunk_offset + turn.start, 2),
+                            end=round(chunk_offset + turn.end, 2),
+                            speaker=label_map[raw_speaker],
+                        )
                     )
-        return self._pipeline
+                if turns:
+                    return turns
+            except Exception as exc:
+                logger.warning(f"Pyannote chunk inference failed, using fallback: {exc}")
 
-    def diarize_and_align(
-        self, audio_path: str, segments: List[Dict[str, Any]]
-    ) -> List[Dict[str, Any]]:
-        pipeline = self._get_pipeline()
-        if pipeline is None:
+        audio, sr = sf.read(str(wav_path), dtype="float32")
+        if audio.ndim > 1:
+            audio = np.mean(audio, axis=1)
+
+        total_dur = len(audio) / float(sr)
+        if total_dur < 0.2:
+            return []
+
+        intervals = librosa.effects.split(audio, top_db=28)
+        if len(intervals) == 0:
             return [
-                {**segment, "speaker_label": segment.get("speaker_label", "Speaker 1")}
-                for segment in segments
+                DiarizationTurn(
+                    start=round(chunk_offset, 2),
+                    end=round(chunk_offset + total_dur, 2),
+                    speaker="Speaker 1",
+                )
             ]
 
-        annotation = pipeline(audio_path)
-        turns = [
-            (float(turn.start), float(turn.end), str(speaker))
-            for turn, _, speaker in annotation.itertracks(yield_label=True)
+        turns: List[DiarizationTurn] = []
+        for start_sample, end_sample in intervals:
+            seg_audio = audio[start_sample:end_sample]
+            if len(seg_audio) < int(0.25 * sr):
+                continue
+
+            mfcc = librosa.feature.mfcc(y=seg_audio, sr=sr, n_mfcc=20)
+            embedding = np.concatenate([np.mean(mfcc, axis=1), np.std(mfcc, axis=1)])
+            speaker_label = self._match_or_register_speaker(meeting_id, embedding)
+
+            seg_start = round(chunk_offset + (start_sample / float(sr)), 2)
+            seg_end = round(chunk_offset + (end_sample / float(sr)), 2)
+
+            if turns and turns[-1].speaker == speaker_label and (seg_start - turns[-1].end) < 0.6:
+                turns[-1].end = seg_end
+            else:
+                turns.append(DiarizationTurn(start=seg_start, end=seg_end, speaker=speaker_label))
+
+        return turns or [
+            DiarizationTurn(
+                start=round(chunk_offset, 2),
+                end=round(chunk_offset + total_dur, 2),
+                speaker="Speaker 1",
+            )
         ]
-        aligned: List[Dict[str, Any]] = []
-        for segment in segments:
-            start = float(segment.get("start_time", 0.0))
-            end = float(segment.get("end_time", start))
-            overlaps = [
-                (max(0.0, min(end, turn_end) - max(start, turn_start)), speaker)
-                for turn_start, turn_end, speaker in turns
-            ]
-            speaker = max(overlaps, default=(0.0, "Speaker 1"))[1]
-            aligned.append({**segment, "speaker_label": speaker})
-        return aligned
 
 
-diarization_service = SpeakerDiarizationService()
+diarization_service = DiarizationService()

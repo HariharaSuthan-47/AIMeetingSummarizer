@@ -1,10 +1,6 @@
-import apiClient from "./apiClient";
+import { meetingApi } from "./api";
 
 export const summaryService = {
-  getSummary(meetingId) {
-    return apiClient.get(`/summaries/${meetingId}`);
-  },
-  generateSummary(meetingId, options = {}) {
-    return apiClient.post(`/summaries/${meetingId}/generate`, options);
-  },
+  generateSummary: (meetingId, forceRegenerate = false) =>
+    meetingApi.summarizeMeeting(meetingId, forceRegenerate),
 };

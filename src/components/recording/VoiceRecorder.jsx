@@ -1,141 +1,152 @@
-import { Mic, Pause, Play, RotateCcw, Square, UploadCloud } from "lucide-react";
-import GlassCard from "@/components/common/GlassCard";
-import MagneticButton from "@/components/common/MagneticButton";
-import { formatDuration } from "@/utils/formatters";
+import React from "react";
+import {
+  Mic,
+  MicOff,
+  Pause,
+  Play,
+  Square,
+  RotateCcw,
+  Download,
+  Radio,
+} from "lucide-react";
+import { audioService } from "../../services/audioService";
+
+function formatClock(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
+}
 
 export default function VoiceRecorder({
-  recorder,
-  onUploadRecording,
-  uploading = false,
-  uploadProgress = 0,
+  meetingId,
+  status,
+  micStatus,
+  elapsedSeconds,
+  pendingUploads,
+  onStart,
+  onPause,
+  onResume,
+  onStop,
+  onRestart,
 }) {
-  const {
-    status,
-    duration,
-    audioBlob,
-    audioUrl,
-    error,
-    levels,
-    startRecording,
-    pauseRecording,
-    resumeRecording,
-    stopRecording,
-    resetRecording,
-  } = recorder;
+  const isRecording = status === "Recording";
+  const isPaused = status === "Paused";
+  const isCompleted = status === "Completed";
+  const isProcessing = status === "Processing";
 
   return (
-    <GlassCard swirl style={{ display: "flex", flexDirection: "column", gap: "1.25rem", padding: "1.5rem" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.75rem" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.65rem" }}>
-          <span
-            className={status === "recording" ? "mm-live-dot" : ""}
-            style={{
-              width: 12,
-              height: 12,
-              borderRadius: "50%",
-              background: status === "recording" ? "#ef4444" : status === "paused" ? "#f59e0b" : "#677396",
-              color: "#ef4444",
-            }}
-          />
-          <strong style={{ fontSize: "1rem", textTransform: "capitalize" }}>
-            {status === "idle" ? "Ready to Record" : `Recorder: ${status}`}
-          </strong>
+    <div className="liquid-glass rounded-2xl p-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-4 dark:border-slate-800">
+        <div className="flex items-center gap-3">
+          <div
+            className={`flex h-11 w-11 items-center justify-center rounded-full ${
+              isRecording
+                ? "animate-pulse bg-rose-500/15 text-rose-500"
+                : isPaused
+                ? "bg-amber-500/15 text-amber-500"
+                : "bg-slate-200/70 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            }`}
+          >
+            {micStatus === "denied" ? <MicOff size={22} /> : <Mic size={22} />}
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Status: {status}
+              </span>
+              {isRecording && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-500">
+                  <Radio size={12} /> LIVE
+                </span>
+              )}
+            </div>
+            <p className="font-mono text-3xl font-bold text-slate-900 dark:text-white">
+              {formatClock(elapsedSeconds)}
+            </p>
+          </div>
         </div>
 
-        <div className="mm-mono" style={{ fontSize: "1.85rem", fontWeight: 700, letterSpacing: "0.04em" }}>
-          {formatDuration(duration)}
+        <div className="text-left text-xs text-slate-500 sm:text-right">
+          <div>
+            Microphone: <strong className="uppercase">{micStatus}</strong>
+          </div>
+          <div>
+            Upload Queue:{" "}
+            <strong>
+              {pendingUploads > 0 ? `${pendingUploads} chunk(s) syncing...` : "All synced"}
+            </strong>
+          </div>
         </div>
       </div>
 
-      {/* Waveform Visualizer */}
-      <div
-        aria-label="Audio level waveform"
-        style={{
-          height: 92,
-          borderRadius: "var(--radius-md)",
-          background: "rgba(7, 10, 19, 0.65)",
-          border: "1px solid var(--border-subtle)",
-          padding: "0 1rem",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 4,
-        }}
-      >
-        {levels.map((level, idx) => (
-          <span
-            key={idx}
-            style={{
-              flex: 1,
-              height: `${Math.max(12, level)}%`,
-              borderRadius: 999,
-              background:
-                status === "recording"
-                  ? "linear-gradient(180deg, #38bdf8, #8b5cf6)"
-                  : "rgba(154, 165, 196, 0.35)",
-              transition: "height 110ms ease",
-            }}
-          />
-        ))}
-      </div>
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        {(status === "Ready" || status === "Failed") && (
+          <button
+            type="button"
+            onClick={onStart}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500"
+          >
+            <Play size={16} /> Start Meeting
+          </button>
+        )}
 
-      {error ? (
-        <p role="alert" style={{ margin: 0, color: "#fca5a5", fontSize: "0.86rem" }}>
-          {error}
-        </p>
-      ) : null}
+        {isRecording && (
+          <button
+            type="button"
+            onClick={onPause}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-amber-600"
+          >
+            <Pause size={16} /> Pause Recording
+          </button>
+        )}
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.65rem" }}>
-        {status === "idle" || status === "stopped" ? (
-          <MagneticButton variant="primary" onClick={startRecording}>
-            <Mic size={16} />
-            <span>{status === "stopped" ? "Record Again" : "Start Recording"}</span>
-          </MagneticButton>
-        ) : null}
+        {isPaused && (
+          <button
+            type="button"
+            onClick={onResume}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
+          >
+            <Play size={16} /> Resume Recording
+          </button>
+        )}
 
-        {status === "recording" ? (
-          <MagneticButton variant="ghost" onClick={pauseRecording}>
-            <Pause size={16} />
-            <span>Pause</span>
-          </MagneticButton>
-        ) : null}
-
-        {status === "paused" ? (
-          <MagneticButton variant="primary" onClick={resumeRecording}>
-            <Play size={16} />
-            <span>Resume</span>
-          </MagneticButton>
-        ) : null}
-
-        {status === "recording" || status === "paused" ? (
-          <MagneticButton variant="ghost" onClick={stopRecording}>
-            <Square size={16} />
-            <span>Stop</span>
-          </MagneticButton>
-        ) : null}
-
-        {audioBlob ? (
+        {(isRecording || isPaused) && (
           <>
-            <MagneticButton variant="primary" disabled={uploading} onClick={() => onUploadRecording?.(audioBlob)}>
-              <UploadCloud size={16} />
-              <span>{uploading ? `Uploading ${uploadProgress}%...` : "Upload to FastAPI"}</span>
-            </MagneticButton>
-            <MagneticButton variant="ghost" disabled={uploading} onClick={resetRecording}>
-              <RotateCcw size={16} />
-              <span>Reset</span>
-            </MagneticButton>
-          </>
-        ) : null}
-      </div>
+            <button
+              type="button"
+              onClick={onStop}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-500"
+            >
+              <Square size={16} /> Stop Meeting
+            </button>
 
-      {audioUrl ? (
-        <div>
-          <p style={{ margin: "0 0 0.4rem", fontSize: "0.82rem", color: "var(--text-secondary)" }}>
-            Recorded Audio Preview:
-          </p>
-          <audio controls src={audioUrl} style={{ width: "100%" }} />
-        </div>
-      ) : null}
-    </GlassCard>
+            <button
+              type="button"
+              onClick={onRestart}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300/80 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <RotateCcw size={16} /> Restart
+            </button>
+          </>
+        )}
+
+        {isProcessing && (
+          <span className="text-sm font-medium text-indigo-500">
+            Finalizing audio tracks and aligning remaining segments...
+          </span>
+        )}
+
+        {isCompleted && meetingId && (
+          <a
+            href={audioService.getOriginalAudioDownloadUrl(meetingId)}
+            download
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300/80 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Download size={16} /> Download Original Audio
+          </a>
+        )}
+      </div>
+    </div>
   );
 }

@@ -1,14 +1,6 @@
-import apiClient from "./apiClient";
+import { meetingApi } from "./api";
 
 export const reportsService = {
-  generateReport({ meetingId, format = "pdf", sections = {} }) {
-    return apiClient.post(
-      "/reports/generate",
-      { meeting_id: meetingId, format, sections },
-      { responseType: "blob" }
-    );
-  },
-  getPreview(meetingId) {
-    return apiClient.get(`/reports/${meetingId}/preview`);
-  },
+  downloadReport: (meetingId, format, filenameBase = "MeetMind_Report") =>
+    meetingApi.downloadReportBlob(meetingId, format, filenameBase),
 };

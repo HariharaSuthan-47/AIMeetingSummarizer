@@ -1,0 +1,17 @@
+
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic-settings
+faster-whisper
+librosa
+soundfile
+noisereduce
+scipy
+numpy
+google-genai
+reportlab
+python-docx
+supabase
+pytest>=8.0.0
+pydantic>=2.9.0

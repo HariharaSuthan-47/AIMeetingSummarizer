@@ -1,23 +1,25 @@
+import pytest
 
 from app.services.supabase_service import supabase_store
 
-try:
+
+def test_supabase_connection():
     client = supabase_store.client
-
     if client is None:
-        print("ERROR: Supabase configuration missing")
-    else:
-        result = (
-            client.table("meetings")
-            .select("id")
-            .limit(1)
-            .execute()
-        )
+        pytest.skip("Supabase credentials are not configured")
 
-        print("SUCCESS: Supabase connected!")
-        print("Database query successful.")
-        print("Rows returned:", len(result.data))
+    required_tables = (
+        "meetings",
+        "audio_chunks",
+        "transcript_segments",
+        "bookmarks",
+        "meeting_summaries",
+        "action_items",
+        "documents",
+        "document_summaries",
+        "reports",
+    )
 
-except Exception as error:
-    print("SUPABASE CONNECTION FAILED")
-    print(type(error).__name__, str(error))
+    for table_name in required_tables:
+        result = client.table(table_name).select("*").limit(1).execute()
+        assert isinstance(result.data, list), f"Unexpected result for table: {table_name}"

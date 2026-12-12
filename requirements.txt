@@ -1,4 +1,4 @@
-# Web API & Server
+﻿# Web API & Server
 fastapi>=0.165.1
 uvicorn[standard]>=0.55.0
 python-multipart
@@ -9,6 +9,7 @@ python-dotenv
 # Audio Enhancement & Signal Processing
 librosa>=1.0.1
 soundfile
+noisereduce
 numpy
 scipy
 
@@ -24,5 +25,5 @@ pymupdf
 python-docx
 reportlab
 
-# Database / Storage (if used in backend)
+# Database / Storage
 supabase
