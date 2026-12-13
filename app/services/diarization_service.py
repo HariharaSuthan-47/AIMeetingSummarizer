@@ -67,6 +67,35 @@ class DiarizationService:
         self._meeting_centroids.pop(meeting_id, None)
         self._meeting_pyannote_map.pop(meeting_id, None)
 
+    def _extract_voice_embedding(self, seg_audio: np.ndarray, sr: int) -> np.ndarray:
+        # Peak-normalize segment so volume differences don't distort timbre
+        peak = np.max(np.abs(seg_audio))
+        if peak > 1e-6:
+            seg_audio = seg_audio / peak
+
+        # Skip MFCC[0] (overall loudness) so it doesn't dominate cosine similarity
+        mfcc = librosa.feature.mfcc(y=seg_audio, sr=sr, n_mfcc=20)[1:]
+        mfcc_delta = librosa.feature.delta(mfcc)
+
+        # Fundamental frequency (pitch) & brightness distinguish male/female/different speakers
+        f0 = librosa.yin(seg_audio, fmin=65, fmax=400, sr=sr)
+        voiced_f0 = f0[(f0 > 70) & (f0 < 380)]
+        pitch_mean = float(np.median(voiced_f0)) / 100.0 if len(voiced_f0) > 0 else 1.5
+        pitch_std = float(np.std(voiced_f0)) / 50.0 if len(voiced_f0) > 0 else 0.5
+
+        centroid = librosa.feature.spectral_centroid(y=seg_audio, sr=sr)[0]
+        cent_mean = float(np.mean(centroid)) / 2000.0
+
+        features = np.concatenate(
+            [
+                np.mean(mfcc, axis=1) / 20.0,
+                np.std(mfcc, axis=1) / 15.0,
+                np.mean(mfcc_delta, axis=1) / 5.0,
+                np.array([pitch_mean * 3.0, pitch_std, cent_mean * 2.0], dtype=np.float32),
+            ]
+        )
+        return features.astype(np.float32)
+
     def _match_or_register_speaker(self, meeting_id: str, embedding: np.ndarray) -> str:
         centroids = self._meeting_centroids.setdefault(meeting_id, [])
         norm = np.linalg.norm(embedding)
@@ -81,7 +110,8 @@ class DiarizationService:
         best_idx = int(np.argmax(similarities))
         best_sim = similarities[best_idx]
 
-        if best_sim >= 0.88 or len(centroids) >= 8:
+        # 0.78 threshold cleanly separates distinct speakers without over-splitting
+        if best_sim >= 0.78 or len(centroids) >= 6:
             centroids[best_idx] = 0.8 * centroids[best_idx] + 0.2 * embedding
             centroids[best_idx] /= np.linalg.norm(centroids[best_idx]) + 1e-8
             return f"Speaker {best_idx + 1}"
@@ -96,9 +126,10 @@ class DiarizationService:
         if self._pyannote_pipeline is not None:
             try:
                 diarization = self._pyannote_pipeline(str(wav_path))
+                annotation = getattr(diarization, "speaker_diarization", diarization)
                 turns: List[DiarizationTurn] = []
                 label_map = self._meeting_pyannote_map.setdefault(meeting_id, {})
-                for turn, _, raw_speaker in diarization.itertracks(yield_label=True):
+                for turn, _, raw_speaker in annotation.itertracks(yield_label=True):
                     if raw_speaker not in label_map:
                         label_map[raw_speaker] = f"Speaker {len(label_map) + 1}"
                     turns.append(
@@ -121,7 +152,7 @@ class DiarizationService:
         if total_dur < 0.2:
             return []
 
-        intervals = librosa.effects.split(audio, top_db=28)
+        intervals = librosa.effects.split(audio, top_db=26)
         if len(intervals) == 0:
             return [
                 DiarizationTurn(
@@ -134,17 +165,17 @@ class DiarizationService:
         turns: List[DiarizationTurn] = []
         for start_sample, end_sample in intervals:
             seg_audio = audio[start_sample:end_sample]
-            if len(seg_audio) < int(0.25 * sr):
+            # Ignore tiny breaths/clicks (< 0.6s) so they don't create false speakers
+            if len(seg_audio) < int(0.6 * sr):
                 continue
 
-            mfcc = librosa.feature.mfcc(y=seg_audio, sr=sr, n_mfcc=20)
-            embedding = np.concatenate([np.mean(mfcc, axis=1), np.std(mfcc, axis=1)])
+            embedding = self._extract_voice_embedding(seg_audio, sr)
             speaker_label = self._match_or_register_speaker(meeting_id, embedding)
 
             seg_start = round(chunk_offset + (start_sample / float(sr)), 2)
             seg_end = round(chunk_offset + (end_sample / float(sr)), 2)
 
-            if turns and turns[-1].speaker == speaker_label and (seg_start - turns[-1].end) < 0.6:
+            if turns and turns[-1].speaker == speaker_label and (seg_start - turns[-1].end) < 0.8:
                 turns[-1].end = seg_end
             else:
                 turns.append(DiarizationTurn(start=seg_start, end=seg_end, speaker=speaker_label))

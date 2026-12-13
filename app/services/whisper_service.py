@@ -1,3 +1,5 @@
+import io
+import json
 import logging
 import uuid
 from pathlib import Path
@@ -7,12 +9,27 @@ import librosa
 import numpy as np
 import soundfile as sf
 from faster_whisper import WhisperModel
+from google.genai import types
+from pydantic import BaseModel
 
 from app.api.schemas import TranscriptSegment
 from app.config import settings
 from app.services.diarization_service import DiarizationTurn
+from app.services.gemini_service import gemini_service
 
 logger = logging.getLogger("meetmind.whisper")
+
+
+class _AudioTurnSchema(BaseModel):
+    start_sec: float
+    end_sec: float
+    speaker: str
+    text: str
+    language: str = "ta-en"
+
+
+class _AudioTranscriptSchema(BaseModel):
+    segments: List[_AudioTurnSchema]
 
 
 class WhisperService:
@@ -51,6 +68,169 @@ class WhisperService:
 
         return best_speaker
 
+    @staticmethod
+    def _prepare_clean_audio(wav_path: Path) -> tuple[np.ndarray, int, float, bytes]:
+        """Normalizes audio to 16kHz mono float32 and returns compact FLAC/WAV bytes."""
+        audio, sr = sf.read(str(wav_path), dtype="float32")
+        if audio.ndim > 1:
+            audio = np.mean(audio, axis=1)
+        if len(audio) == 0:
+            return audio, 16000, 0.0, b""
+
+        if sr != 16000:
+            audio = librosa.resample(audio, orig_sr=sr, target_sr=16000)
+            sr = 16000
+
+        # Peak-normalize quiet WhatsApp / mic recordings so soft Tamil syllables aren't dropped
+        peak = float(np.max(np.abs(audio)))
+        if 1e-4 < peak < 0.85:
+            audio = audio * (0.9 / peak)
+
+        audio = np.ascontiguousarray(audio, dtype=np.float32)
+        duration_sec = round(len(audio) / float(sr), 2)
+
+        buf = io.BytesIO()
+        sf.write(buf, audio, sr, format="FLAC")
+        return audio, sr, duration_sec, buf.getvalue()
+
+    @staticmethod
+    def _build_diarization_hint(
+        chunk_offset: float, duration_sec: float, turns: List[DiarizationTurn]
+    ) -> str:
+        if not turns:
+            return "No pre-computed speaker timeline; identify distinct voices as Speaker 1, Speaker 2, etc."
+
+        chunk_end = chunk_offset + duration_sec
+        relevant = [
+            t for t in turns if t.end > chunk_offset and t.start < chunk_end
+        ]
+        if not relevant:
+            return "No pre-computed speaker timeline; identify distinct voices as Speaker 1, Speaker 2, etc."
+
+        lines = [
+            f"- {max(0.0, round(t.start - chunk_offset, 2))}s to {min(duration_sec, round(t.end - chunk_offset, 2))}s: {t.speaker}"
+            for t in relevant[:40]
+        ]
+        return (
+            "Acoustic diarization reference timeline for this clip (use these consistent speaker IDs when voices match):\n"
+            + "\n".join(lines)
+        )
+
+    def _transcribe_with_gemini_audio(
+        self,
+        flac_bytes: bytes,
+        duration_sec: float,
+        chunk_index: int,
+        chunk_offset: float,
+        diarization_turns: List[DiarizationTurn],
+        language: str,
+    ) -> Optional[List[TranscriptSegment]]:
+        if not flac_bytes or duration_sec <= 0:
+            return []
+
+        try:
+            clients = gemini_service._get_clients()
+            models = gemini_service._get_models()
+
+            normalized_lang = (language or "").strip().lower()
+            if normalized_lang in ("", "auto", "all", "tanglish"):
+                lang_hint = (
+                    "Detect spoken languages automatically (especially Tamil, English, and Tanglish code-switching). "
+                    "Write Tamil words in natural Tamil script or clean Tanglish matching how it was spoken, and keep English technical/business words in English."
+                )
+            else:
+                lang_hint = f"Primary language hint: '{normalized_lang}' (preserve English/Tanglish terms naturally)."
+
+            diarization_hint = self._build_diarization_hint(
+                chunk_offset, duration_sec, diarization_turns
+            )
+
+            prompt = f"""You are a verbatim multilingual meeting transcription and speaker diarization engine.
+Transcribe the attached {duration_sec:.2f}-second audio clip accurately into timestamped speaker turns.
+
+STRICT RULES:
+1. {lang_hint}
+2. Transcribe ONLY actual speech present in the audio. If there is only silence, noise, or music with no speech, return an empty list `[]`.
+3. Never repeat characters/syllables (e.g., no 'ங்ககக...') and never guess words when silent.
+4. Keep `start_sec` and `end_sec` strictly within `0.0` and `{duration_sec:.2f}` in chronological order.
+5. {diarization_hint}
+6. Return strictly valid JSON matching the required schema."""
+
+            for model_name in models:
+                for client in clients:
+                    try:
+                        response = client.models.generate_content(
+                            model=model_name,
+                            contents=[
+                                types.Part.from_bytes(
+                                    data=flac_bytes, mime_type="audio/flac"
+                                ),
+                                prompt,
+                            ],
+                            config=types.GenerateContentConfig(
+                                response_mime_type="application/json",
+                                response_schema=_AudioTranscriptSchema,
+                                automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                                    disable=True
+                                ),
+                                temperature=0.1,
+                            ),
+                        )
+                        if not response.text:
+                            continue
+
+                        parsed = json.loads(response.text)
+                        raw_segments = parsed.get("segments", [])
+                        results: List[TranscriptSegment] = []
+                        prev_txt = ""
+
+                        for item in raw_segments:
+                            txt = (item.get("text") or "").strip()
+                            if not txt or txt == prev_txt:
+                                continue
+                            prev_txt = txt
+
+                            rel_start = max(0.0, min(duration_sec, float(item.get("start_sec", 0.0))))
+                            rel_end = max(rel_start + 0.1, min(duration_sec, float(item.get("end_sec", rel_start + 0.5))))
+
+                            abs_start = round(chunk_offset + rel_start, 2)
+                            abs_end = round(chunk_offset + rel_end, 2)
+
+                            raw_spk = (item.get("speaker") or "").strip()
+                            spk = raw_spk if raw_spk else self._align_speaker(
+                                abs_start, abs_end, diarization_turns
+                            )
+
+                            results.append(
+                                TranscriptSegment(
+                                    id=str(uuid.uuid4()),
+                                    chunk_index=chunk_index,
+                                    start_time=abs_start,
+                                    end_time=abs_end,
+                                    speaker=spk,
+                                    text=txt,
+                                    original_text=txt,
+                                    language=(item.get("language") or "auto").strip(),
+                                    confidence=0.96,
+                                )
+                            )
+
+                        logger.info(
+                            "Gemini multimodal audio transcription succeeded on chunk %d (%d segments).",
+                            chunk_index,
+                            len(results),
+                        )
+                        return results
+                    except Exception as exc:
+                        logger.warning(
+                            "Gemini audio transcription failed on '%s': %s",
+                            model_name,
+                            exc,
+                        )
+        except Exception as exc:
+            logger.warning("Gemini audio pipeline unavailable, falling back to Whisper: %s", exc)
+        return None
+
     def transcribe_and_align(
         self,
         wav_path: Path,
@@ -59,29 +239,41 @@ class WhisperService:
         diarization_turns: List[DiarizationTurn],
         language: str = "auto",
     ) -> List[TranscriptSegment]:
-        model = self._get_model()
-        lang_arg = None if language in ("auto", "", None) else language
-
-        # Load WAV as float32 ndarray so faster-whisper skips PyAV decode_audio (av.open metadata_errors incompatibility)
-        audio, sr = sf.read(str(wav_path), dtype="float32")
-        if audio.ndim > 1:
-            audio = np.mean(audio, axis=1)
+        audio, sr, duration_sec, flac_bytes = self._prepare_clean_audio(wav_path)
         if len(audio) == 0:
             return []
-        if sr != 16000:
-            audio = librosa.resample(audio, orig_sr=sr, target_sr=16000)
-        audio = np.ascontiguousarray(audio, dtype=np.float32)
+
+        # 1. Primary: Native Gemini multimodal FLAC audio transcription + speaker alignment
+        gemini_segments = self._transcribe_with_gemini_audio(
+            flac_bytes=flac_bytes,
+            duration_sec=duration_sec,
+            chunk_index=chunk_index,
+            chunk_offset=chunk_offset,
+            diarization_turns=diarization_turns,
+            language=language,
+        )
+        if gemini_segments is not None:
+            return gemini_segments
+
+        # 2. Offline Fallback: Local Faster-Whisper
+        model = self._get_model()
+        normalized = (language or "").strip().lower()
+        lang_arg = None if normalized in ("", "auto", "all", "tanglish") else normalized
 
         segments_gen, info = model.transcribe(
             audio,
             language=lang_arg,
+            task="transcribe",
             beam_size=5,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 400},
             condition_on_previous_text=False,
+            compression_ratio_threshold=2.2,
+            no_speech_threshold=0.6,
+            initial_prompt=None,
         )
 
-        detected_lang = getattr(info, "language", lang_arg or "en")
+        detected_lang = getattr(info, "language", lang_arg or "auto")
         aligned_segments: List[TranscriptSegment] = []
         prev_text = ""
 

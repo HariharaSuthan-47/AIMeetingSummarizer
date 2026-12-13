@@ -17,6 +17,7 @@ from app.config import settings
 logger = logging.getLogger("meetmind.gemini")
 
 MAX_DOCUMENT_CHARS = 32000
+GEMINI_TIMEOUT_MS = 25_000  # 25 seconds timeout so requests never hang forever
 
 
 class _ActionItemSchema(BaseModel):
@@ -40,6 +41,10 @@ class _StructuredSummarySchema(BaseModel):
     important_questions: List[str]
     pending_issues: List[str]
     final_meeting_summary: str
+
+
+class _CleanedSegmentsSchema(BaseModel):
+    texts: List[str]
 
 
 def _format_duration(seconds: float) -> str:
@@ -69,10 +74,18 @@ def _compact_text_for_tokens(text: str, max_chars: int = MAX_DOCUMENT_CHARS) -> 
 
 class GeminiService:
     def __init__(self):
+        self._clients_cache: dict[str, genai.Client] = {}
         self.client: Optional[genai.Client] = None
         keys = settings.gemini_api_keys_list
         if keys:
-            self.client = genai.Client(api_key=keys[0])
+            self.client = self._build_client(keys[0])
+            self._clients_cache[keys[0]] = self.client
+
+    def _build_client(self, api_key: str) -> genai.Client:
+        return genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+        )
 
     def _get_clients(self) -> list[genai.Client]:
         keys = settings.gemini_api_keys_list
@@ -80,11 +93,12 @@ class GeminiService:
             raise RuntimeError(
                 "GEMINI_API_KEY is not configured in environment variables."
             )
-        if not self.client:
-            self.client = genai.Client(api_key=keys[0])
-        clients = [self.client]
-        for extra_key in keys[1:]:
-            clients.append(genai.Client(api_key=extra_key))
+        clients: list[genai.Client] = []
+        for key in keys:
+            if key not in self._clients_cache:
+                self._clients_cache[key] = self._build_client(key)
+            clients.append(self._clients_cache[key])
+        self.client = clients[0]
         return clients
 
     def _get_models(self) -> list[str]:
@@ -103,24 +117,36 @@ class GeminiService:
         last_exc: Optional[Exception] = None
 
         for model_name in models:
-            for client in clients:
+            for idx, client in enumerate(clients):
                 try:
+                    logger.info(
+                        "Calling Gemini model '%s' (key #%d)...", model_name, idx + 1
+                    )
                     response = client.models.generate_content(
                         model=model_name,
                         contents=prompt,
                         config=types.GenerateContentConfig(
                             response_mime_type="application/json",
                             response_schema=schema,
+                            automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                                disable=True
+                            ),
                             temperature=0.2,
                         ),
                     )
                     if not response.text:
-                        raise RuntimeError(f"Empty response from Gemini model {model_name}.")
+                        raise RuntimeError(
+                            f"Empty response from Gemini model {model_name}."
+                        )
+                    logger.info("Gemini model '%s' succeeded.", model_name)
                     return json.loads(response.text)
                 except Exception as exc:
                     last_exc = exc
                     logger.warning(
-                        "Gemini request failed on model '%s': %s", model_name, exc
+                        "Gemini request failed on model '%s' (key #%d): %s",
+                        model_name,
+                        idx + 1,
+                        exc,
                     )
 
         if last_exc:
@@ -204,6 +230,32 @@ DOCUMENT CONTENT:
 
         parsed = self._generate_json_with_fallback(prompt, DocumentSummary)
         return DocumentSummary(**parsed)
+
+    def refine_multilingual_transcript(self, segments: list) -> list:
+        if not segments:
+            return segments
+
+        raw_lines = [f"{i}: {seg.text}" for i, seg in enumerate(segments)]
+        prompt = f"""You are a native Tamil, English, and Tanglish (Tamil-English code-switched) transcription editor.
+Fix phonetic Whisper ASR errors, broken Tamil syllable repetitions, and misheard English/Tamil words in these segments while strictly preserving the exact original meaning and segment count ({len(segments)} items).
+- Restore natural Tamil or Tanglish phrasing where spoken.
+- Never invent new sentences or merge/split segments.
+- Return a JSON object with "texts": a list of exactly {len(segments)} cleaned strings in the same order.
+
+SEGMENTS:
+{chr(10).join(raw_lines)}
+"""
+        try:
+            parsed = self._generate_json_with_fallback(prompt, _CleanedSegmentsSchema)
+            cleaned_texts = parsed.get("texts", [])
+            if len(cleaned_texts) == len(segments):
+                for seg, fixed_text in zip(segments, cleaned_texts):
+                    if fixed_text and fixed_text.strip():
+                        seg.text = fixed_text.strip()
+        except Exception as exc:
+            logger.warning("Transcript refinement skipped: %s", exc)
+
+        return segments
 
 
 gemini_service = GeminiService()
