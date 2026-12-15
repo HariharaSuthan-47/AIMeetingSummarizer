@@ -1,17 +1,32 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  /* Custom Lavender Palette */
+  --color-lavender-50: #FAF7FF;
+  --color-lavender-100: #F2ECFF;
+  --color-lavender-200: #E6D9FF;
+  --color-lavender-300: #D9C5FF;
+  --color-lavender-400: #C9AEFF;
+  --color-lavender-500: #B79AFF;
+
+  /* Deep Midnight Dark Surfaces */
+  --color-midnight-950: #0B0914;
+  --color-midnight-900: #131022;
+  --color-midnight-800: #1C1733;
+}
+
 @layer base {
   :root {
-    --glass-bg: rgba(255, 255, 255, 0.72);
-    --glass-border: rgba(15, 23, 42, 0.08);
-    --glass-shadow: 0 8px 32px rgba(15, 23, 42, 0.06);
+    --glass-bg: rgba(250, 247, 255, 0.78);
+    --glass-border: rgba(183, 154, 255, 0.25);
+    --glass-shadow: 0 8px 32px rgba(183, 154, 255, 0.12);
   }
 
   .dark {
-    --glass-bg: rgba(15, 23, 42, 0.62);
-    --glass-border: rgba(148, 163, 184, 0.14);
-    --glass-shadow: 0 12px 40px rgba(2, 6, 23, 0.45);
+    --glass-bg: rgba(19, 16, 34, 0.68);
+    --glass-border: rgba(183, 154, 255, 0.18);
+    --glass-shadow: 0 12px 40px rgba(11, 9, 20, 0.65);
   }
 
   html,
@@ -23,23 +38,25 @@
   }
 
   body {
-    background-color: var(--color-slate-50);
-    color: var(--color-slate-900);
+    background-color: var(--color-lavender-50);
+    color: var(--color-midnight-950);
     transition: background-color 200ms ease, color 200ms ease;
   }
 
   .dark body {
-    background-color: var(--color-slate-950);
-    color: var(--color-slate-100);
+    background-color: var(--color-midnight-950);
+    background-image: radial-gradient(circle at 50% 0%, rgba(183, 154, 255, 0.14) 0%, transparent 60%);
+    color: var(--color-lavender-50);
   }
 
   ::selection {
-    background-color: rgb(99 102 241 / 0.3);
-    color: var(--color-indigo-600);
+    background-color: rgba(183, 154, 255, 0.35);
+    color: var(--color-midnight-950);
   }
 
   .dark ::selection {
-    color: var(--color-indigo-200);
+    background-color: rgba(183, 154, 255, 0.3);
+    color: var(--color-lavender-100);
   }
 }
 
@@ -66,10 +83,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.35);
+  background: rgba(183, 154, 255, 0.25);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.6);
+  background: rgba(201, 174, 255, 0.5);
 }
