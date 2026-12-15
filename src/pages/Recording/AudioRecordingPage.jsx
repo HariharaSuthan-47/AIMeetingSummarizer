@@ -14,7 +14,6 @@ import {
   Upload,
   FileAudio,
   FileVideo,
-  CheckCircle2,
   Loader2,
 } from "lucide-react";
 import { useMeetingContext } from "../../context/MeetingContext";
@@ -67,25 +66,44 @@ export default function AudioRecordingPage() {
   const [bookmarkLabel, setBookmarkLabel] = useState("");
   const [selectedSegmentIds, setSelectedSegmentIds] = useState([]);
 
-  // Media Upload State
+  // Media Upload State (Progress bar uses refs to avoid rapid re-render flicker)
   const fileInputRef = useRef(null);
+  const uploadBarRef = useRef(null);
+  const uploadPctTextRef = useRef(null);
+
   const [selectedFile, setSelectedFile] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [processingMeeting, setProcessingMeeting] = useState(null);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
 
-  // Poll uploaded meeting processing status until Completed or Failed
+  const processingMeetingId = processingMeeting?.id;
+  const processingStatus = processingMeeting?.status;
+
+  // Poll uploaded meeting status cleanly without recreating the interval on every poll
   useEffect(() => {
-    if (!processingMeeting?.id) return;
-    if (processingMeeting.status === "Completed" || processingMeeting.status === "Failed") {
+    if (!processingMeetingId) return;
+    if (processingStatus === "Completed" || processingStatus === "Failed") {
       return;
     }
 
+    let cancelled = false;
     const timer = setInterval(async () => {
       try {
-        const fresh = await meetingApi.getMeeting(processingMeeting.id);
-        setProcessingMeeting(fresh);
+        const fresh = await meetingApi.getMeeting(processingMeetingId);
+        if (cancelled) return;
+
+        setProcessingMeeting((prev) => {
+          if (
+            prev &&
+            prev.status === fresh.status &&
+            prev.processing_stage === fresh.processing_stage &&
+            prev.processing_progress === fresh.processing_progress
+          ) {
+            return prev; // Skip unnecessary re-render if progress hasn't changed
+          }
+          return fresh;
+        });
+
         if (fresh.status === "Completed") {
           registerUploadedMeeting(fresh);
           clearInterval(timer);
@@ -99,8 +117,17 @@ export default function AudioRecordingPage() {
       }
     }, 1500);
 
-    return () => clearInterval(timer);
-  }, [processingMeeting, navigate, registerUploadedMeeting, setRecordingError]);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    processingMeetingId,
+    processingStatus,
+    navigate,
+    registerUploadedMeeting,
+    setRecordingError,
+  ]);
 
   const handleCreateAndStart = async (e) => {
     e.preventDefault();
@@ -158,8 +185,7 @@ export default function AudioRecordingPage() {
     const nameLower = file.name.toLowerCase();
     const hasAllowedExtension = ALLOWED_MEDIA_EXTS.some((ext) => nameLower.endsWith(ext));
     const hasAllowedMimeType = ALLOWED_MEDIA_MIME_TYPES.includes(file.type.toLowerCase());
-    const valid = hasAllowedExtension || hasAllowedMimeType;
-    if (!valid) {
+    if (!hasAllowedExtension && !hasAllowedMimeType) {
       setRecordingError(
         `Unsupported file format. Please select ${ALLOWED_MEDIA_EXTS.join(", ").toUpperCase()}.`
       );
@@ -175,13 +201,13 @@ export default function AudioRecordingPage() {
 
   const handleUploadMediaSubmit = async (e) => {
     e.preventDefault();
-    if (!selectedFile) {
-      setRecordingError("Please select an audio or video file first.");
+    if (!selectedFile || isUploadingMedia) {
+      if (!selectedFile) setRecordingError("Please select an audio or video file first.");
       return;
     }
     setRecordingError("");
     setIsUploadingMedia(true);
-    setUploadProgress(0);
+
     try {
       const created = await meetingApi.uploadMediaFile(
         selectedFile,
@@ -190,8 +216,23 @@ export default function AudioRecordingPage() {
           language: studioForm.language,
           enableNoiseReduction: studioForm.noiseReduction,
         },
-        (pct) => setUploadProgress(pct)
+        (pct) => {
+          // Direct DOM update via refs prevents screen flicker during XHR progress
+          if (uploadBarRef.current) {
+            uploadBarRef.current.style.width = `${pct}%`;
+          }
+          if (uploadPctTextRef.current) {
+            uploadPctTextRef.current.textContent = `${pct}%`;
+          }
+        }
       );
+
+      if (created?.status === "Completed") {
+        registerUploadedMeeting(created);
+        navigate(`/meetings/${created.id}`);
+        return;
+      }
+
       setProcessingMeeting(created);
       setSelectedFile(null);
       setStudioForm((prev) => ({ ...prev, title: "" }));
@@ -205,6 +246,8 @@ export default function AudioRecordingPage() {
   const isVideoFile =
     selectedFile &&
     [".mp4", ".webm"].some((ext) => selectedFile.name.toLowerCase().endsWith(ext));
+
+  const isProcessingUpload = processingMeeting?.status === "Processing";
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
@@ -251,6 +294,7 @@ export default function AudioRecordingPage() {
               <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200/80 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950/80">
                 <button
                   type="button"
+                  disabled={isUploadingMedia || isProcessingUpload}
                   onClick={() => setStudioMode("live")}
                   className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
                     studioMode === "live"
@@ -263,6 +307,7 @@ export default function AudioRecordingPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={isCreatingSession}
                   onClick={() => setStudioMode("upload")}
                   className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
                     studioMode === "upload"
@@ -286,6 +331,7 @@ export default function AudioRecordingPage() {
                     type="text"
                     placeholder="Auto-filled from filename or enter custom title"
                     value={studioForm.title}
+                    disabled={isUploadingMedia || isProcessingUpload}
                     onChange={(e) =>
                       setStudioForm((prev) => ({ ...prev, title: e.target.value }))
                     }
@@ -297,15 +343,21 @@ export default function AudioRecordingPage() {
                 <div
                   onDragOver={(e) => {
                     e.preventDefault();
-                    setIsDragging(true);
+                    if (!isUploadingMedia && !isProcessingUpload) setIsDragging(true);
                   }}
                   onDragLeave={() => setIsDragging(false)}
                   onDrop={(e) => {
                     e.preventDefault();
                     setIsDragging(false);
-                    handlePickMediaFile(e.dataTransfer.files?.[0]);
+                    if (!isUploadingMedia && !isProcessingUpload) {
+                      handlePickMediaFile(e.dataTransfer.files?.[0]);
+                    }
                   }}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => {
+                    if (!isUploadingMedia && !isProcessingUpload) {
+                      fileInputRef.current?.click();
+                    }
+                  }}
                   className={`cursor-pointer rounded-xl border-2 border-dashed p-5 text-center transition ${
                     isDragging
                       ? "border-indigo-500 bg-indigo-500/10"
@@ -353,6 +405,7 @@ export default function AudioRecordingPage() {
                     </label>
                     <select
                       value={studioForm.language}
+                      disabled={isUploadingMedia || isProcessingUpload}
                       onChange={(e) =>
                         setStudioForm((prev) => ({ ...prev, language: e.target.value }))
                       }
@@ -369,6 +422,7 @@ export default function AudioRecordingPage() {
                       <input
                         type="checkbox"
                         checked={studioForm.noiseReduction}
+                        disabled={isUploadingMedia || isProcessingUpload}
                         onChange={(e) =>
                           setStudioForm((prev) => ({
                             ...prev,
@@ -383,52 +437,64 @@ export default function AudioRecordingPage() {
                   </div>
                 </div>
 
-                {isUploadingMedia && (
-                  <div className="space-y-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3">
-                    <div className="flex justify-between text-xs font-medium text-indigo-700 dark:text-indigo-300">
-                      <span>Uploading media file...</span>
-                      <span>{uploadProgress}%</span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-300 dark:bg-slate-800">
-                      <div
-                        className="h-full bg-indigo-600 transition-all"
-                        style={{ width: `${uploadProgress}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {processingMeeting && processingMeeting.status === "Processing" && (
-                  <div className="space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3.5">
-                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-                      <span className="flex items-center gap-1.5">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        {processingMeeting.processing_stage || "Processing audio..."}
-                      </span>
-                      <span>{processingMeeting.processing_progress || 15}%</span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-300 dark:bg-slate-800">
-                      <div
-                        className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-300"
-                        style={{ width: `${processingMeeting.processing_progress || 15}%` }}
-                      />
-                    </div>
+                {/* Fixed-height status container prevents layout shift / flicker */}
+                {(isUploadingMedia || isProcessingUpload) && (
+                  <div className="min-h-[64px] space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3.5">
+                    {isUploadingMedia ? (
+                      <>
+                        <div className="flex justify-between text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                          <span className="flex items-center gap-1.5">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Uploading media file...
+                          </span>
+                          <span ref={uploadPctTextRef}>0%</span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-300 dark:bg-slate-800">
+                          <div
+                            ref={uploadBarRef}
+                            className="h-full bg-indigo-600 transition-all duration-150"
+                            style={{ width: "0%" }}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                          <span className="flex items-center gap-1.5">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            {processingMeeting?.processing_stage || "Processing audio..."}
+                          </span>
+                          <span>{processingMeeting?.processing_progress || 15}%</span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-300 dark:bg-slate-800">
+                          <div
+                            className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-500"
+                            style={{
+                              width: `${Math.max(
+                                10,
+                                processingMeeting?.processing_progress || 15
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  disabled={
-                    isUploadingMedia ||
-                    !selectedFile ||
-                    processingMeeting?.status === "Processing"
-                  }
+                  disabled={isUploadingMedia || !selectedFile || isProcessingUpload}
                   className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition hover:brightness-110 disabled:opacity-50"
                 >
-                  <Upload className="h-4 w-4" />
+                  {isUploadingMedia || isProcessingUpload ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Upload className="h-4 w-4" />
+                  )}
                   {isUploadingMedia
                     ? "Uploading..."
-                    : processingMeeting?.status === "Processing"
+                    : isProcessingUpload
                     ? "Diarizing & Transcribing..."
                     : "Process Recording"}
                 </button>
@@ -528,12 +594,12 @@ export default function AudioRecordingPage() {
 
                 {/* Timer & Level Meter */}
                 <div className="rounded-xl border border-slate-200/80 bg-slate-100/80 p-4 text-center dark:border-slate-800 dark:bg-slate-950/80">
-                  <div className="font-mono text-3xl font-bold tracking-wider text-slate-900 dark:text-white sm:text-4xl">
+                  <div className="font-mono text-3xl font-bold tabular-nums tracking-wider text-slate-900 dark:text-white sm:text-4xl">
                     {formatDuration(recorder.elapsedSeconds)}
                   </div>
                   <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-300 dark:bg-slate-800">
                     <div
-                      className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-100"
+                      className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-150"
                       style={{
                         width: `${
                           recorder.isRecording && !recorder.isPaused
@@ -550,7 +616,7 @@ export default function AudioRecordingPage() {
                   {!recorder.isRecording ? (
                     <button
                       type="button"
-                      onClick={() => recorder.startRecording()}
+                      onClick={() => recorder.startRecording(activeMeeting.id)}
                       className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500"
                     >
                       <Mic className="h-4 w-4" />

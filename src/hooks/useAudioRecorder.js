@@ -1,7 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { meetingApi } from "../services/api";
 
-const CHUNK_INTERVAL_MS = 5000;
+function getSupportedAudioMimeType() {
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+  ];
+  for (const type of candidates) {
+    if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(type)) {
+      return type;
+    }
+  }
+  return "";
+}
 
 export function useAudioRecorder({
   meetingId,
@@ -13,135 +26,124 @@ export function useAudioRecorder({
 }) {
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [micStatus, setMicStatus] = useState("idle");
   const [elapsedSeconds, setElapsedSeconds] = useState(initialElapsedSeconds);
-  const [audioLevel, setAudioLevel] = useState(0);
   const [uploadingCount, setUploadingCount] = useState(0);
+  const [audioLevel, setAudioLevel] = useState(0);
 
+  const activeMeetingIdRef = useRef(meetingId || null);
   const streamRef = useRef(null);
   const recorderRef = useRef(null);
-  const chunkIndexRef = useRef(initialChunkIndex);
-  const offsetSecondsRef = useRef(initialElapsedSeconds);
-  const isRecordingRef = useRef(false);
-  const isPausedRef = useRef(false);
-  const cycleTimerRef = useRef(null);
-  const elapsedTimerRef = useRef(null);
   const audioCtxRef = useRef(null);
-  const analyserRef = useRef(null);
-  const rafRef = useRef(null);
+  const meterIntervalRef = useRef(null);
+  const timerRef = useRef(null);
+  const chunkIndexRef = useRef(initialChunkIndex);
+  const uploadQueueRef = useRef([]);
 
   useEffect(() => {
-    if (!isRecordingRef.current) {
-      setElapsedSeconds(initialElapsedSeconds);
-      offsetSecondsRef.current = initialElapsedSeconds;
-      chunkIndexRef.current = initialChunkIndex;
+    if (meetingId) {
+      activeMeetingIdRef.current = meetingId;
     }
-  }, [initialElapsedSeconds, initialChunkIndex]);
+  }, [meetingId]);
 
-  const cleanupAudioMeter = useCallback(() => {
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
-      audioCtxRef.current.close().catch(() => {});
+  const clearTimers = useCallback(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
     }
-    audioCtxRef.current = null;
-    analyserRef.current = null;
-    setAudioLevel(0);
-  }, []);
-
-  const startAudioMeter = useCallback((stream) => {
-    try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioContext();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-
-      audioCtxRef.current = ctx;
-      analyserRef.current = analyser;
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-      const updateMeter = () => {
-        if (!analyserRef.current) return;
-        analyserRef.current.getByteFrequencyData(dataArray);
-        const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
-        setAudioLevel(Math.min(100, Math.round((avg / 128) * 100)));
-        rafRef.current = requestAnimationFrame(updateMeter);
-      };
-      updateMeter();
-    } catch {
-      // Visualizer optional
+    if (meterIntervalRef.current) {
+      clearInterval(meterIntervalRef.current);
+      meterIntervalRef.current = null;
     }
   }, []);
 
-  const sendChunkBlob = useCallback(
-    async (blob, index, startOffset, duration) => {
-      if (!blob || blob.size === 0 || !meetingId) return;
-      setUploadingCount((c) => c + 1);
+  const startTimer = useCallback(() => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = setInterval(() => {
+      setElapsedSeconds((prev) => {
+        const next = prev + 1;
+        if (onElapsedChange) onElapsedChange(next);
+        return next;
+      });
+    }, 1000);
+  }, [onElapsedChange]);
+
+  const stopHardware = useCallback(() => {
+    clearTimers();
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
       try {
-        await meetingApi.uploadChunk(meetingId, blob, index, startOffset, duration);
-        if (onChunkUploaded) onChunkUploaded(index);
-      } catch (err) {
-        if (onError) onError(`Chunk #${index + 1} upload failed: ${err.message}`);
-      } finally {
-        setUploadingCount((c) => Math.max(0, c - 1));
+        recorderRef.current.stop();
+      } catch {
+        // Ignore if already inactive
       }
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setIsRecording(false);
+    setIsPaused(false);
+    setAudioLevel(0);
+  }, [clearTimers]);
+
+  useEffect(() => {
+    return () => {
+      stopHardware();
+    };
+  }, [stopHardware]);
+
+  const uploadChunk = useCallback(
+    (targetMeetingId, blob, index) => {
+      if (!targetMeetingId || !blob || blob.size === 0) return;
+
+      const startOffset = index * 5.0;
+      const duration = 5.0;
+
+      setUploadingCount((prev) => prev + 1);
+
+      const task = meetingApi
+        .uploadChunk(targetMeetingId, blob, index, startOffset, duration)
+        .then(() => {
+          if (onChunkUploaded) onChunkUploaded(index);
+        })
+        .catch((err) => {
+          console.error(`Chunk ${index} failed:`, err);
+          if (onError) onError(`Chunk upload warning: ${err.message}`);
+        })
+        .finally(() => {
+          setUploadingCount((prev) => Math.max(0, prev - 1));
+        });
+
+      uploadQueueRef.current.push(task);
     },
-    [meetingId, onChunkUploaded, onError]
+    [onChunkUploaded, onError]
   );
 
-  const recordSingleSegment = useCallback(() => {
-    if (!streamRef.current || !isRecordingRef.current || isPausedRef.current) return;
-
-    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-      ? "audio/webm;codecs=opus"
-      : "audio/webm";
-
-    const recorder = new MediaRecorder(streamRef.current, { mimeType });
-    recorderRef.current = recorder;
-    const chunks = [];
-    const currentIndex = chunkIndexRef.current;
-    const currentOffset = offsetSecondsRef.current;
-    const segmentStartTime = Date.now();
-
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) {
-        chunks.push(e.data);
-      }
-    };
-
-    recorder.onstop = () => {
-      const actualDuration = Math.max(
-        0.5,
-        Number(((Date.now() - segmentStartTime) / 1000).toFixed(2))
-      );
-      const blob = new Blob(chunks, { type: mimeType });
-      chunkIndexRef.current += 1;
-      offsetSecondsRef.current = Number((currentOffset + actualDuration).toFixed(2));
-      sendChunkBlob(blob, currentIndex, currentOffset, actualDuration);
-
-      if (isRecordingRef.current && !isPausedRef.current) {
-        recordSingleSegment();
-      }
-    };
-
-    recorder.start();
-
-    cycleTimerRef.current = setTimeout(() => {
-      if (recorder.state === "recording") {
-        recorder.stop();
-      }
-    }, CHUNK_INTERVAL_MS);
-  }, [sendChunkBlob]);
-
   const startRecording = useCallback(
-    async (overrideMeetingId) => {
-      const targetId = overrideMeetingId || meetingId;
+    async (explicitMeetingId) => {
+      const targetId = explicitMeetingId || activeMeetingIdRef.current;
       if (!targetId) {
-        if (onError) onError("Create a meeting session before starting recording.");
+        if (onError) onError("No active meeting ID found for recording.");
+        return;
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setMicStatus("error");
+        if (onError) onError("Microphone API unavailable. Use localhost or HTTPS.");
         return;
       }
 
       try {
+        stopHardware();
+        activeMeetingIdRef.current = targetId;
+        chunkIndexRef.current = 0;
+        uploadQueueRef.current = [];
+        setUploadingCount(0);
+
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
@@ -151,109 +153,150 @@ export function useAudioRecorder({
         });
 
         streamRef.current = stream;
-        isRecordingRef.current = true;
-        isPausedRef.current = false;
+
+        // Live Audio Level Meter (throttled to 120ms so UI stays smooth with zero flicker)
+        try {
+          const AudioContextCls = window.AudioContext || window.webkitAudioContext;
+          if (AudioContextCls) {
+            const audioCtx = new AudioContextCls();
+            if (audioCtx.state === "suspended") {
+              await audioCtx.resume();
+            }
+            audioCtxRef.current = audioCtx;
+            const source = audioCtx.createMediaStreamSource(stream);
+            const analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+
+            const dataArray = new Uint8Array(analyser.frequencyBinCount);
+            meterIntervalRef.current = setInterval(() => {
+              analyser.getByteFrequencyData(dataArray);
+              const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
+              setAudioLevel(Math.min(100, Math.round((avg / 128) * 100)));
+            }, 120);
+          }
+        } catch {
+          // Audio level meter is optional; never block recording if AudioContext fails
+        }
+
+        const mimeType = getSupportedAudioMimeType();
+        const recorder = mimeType
+          ? new MediaRecorder(stream, { mimeType })
+          : new MediaRecorder(stream);
+
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            const idx = chunkIndexRef.current++;
+            uploadChunk(targetId, event.data, idx);
+          }
+        };
+
+        recorder.onerror = (event) => {
+          setMicStatus("error");
+          if (onError) onError(event?.error?.message || "Microphone recording error.");
+          stopHardware();
+        };
+
+        recorderRef.current = recorder;
+        recorder.start(5000);
         setIsRecording(true);
         setIsPaused(false);
-
-        startAudioMeter(stream);
-        await meetingApi.setStatus(targetId, "Recording");
-
-        clearInterval(elapsedTimerRef.current);
-        elapsedTimerRef.current = setInterval(() => {
-          if (isRecordingRef.current && !isPausedRef.current) {
-            setElapsedSeconds((prev) => {
-              const next = prev + 1;
-              if (onElapsedChange) onElapsedChange(next);
-              return next;
-            });
-          }
-        }, 1000);
-
-        recordSingleSegment();
+        setMicStatus("active");
+        startTimer();
       } catch (err) {
+        console.error("getUserMedia error:", err);
+        setMicStatus(err.name === "NotAllowedError" ? "denied" : "error");
+        setIsRecording(false);
         if (onError) {
-          onError(`Microphone access error: ${err.message || "Permission denied"}`);
+          onError(
+            err.name === "NotAllowedError"
+              ? "Microphone permission denied. Allow mic access in browser settings."
+              : `Microphone error: ${err.message}`
+          );
         }
+        throw err;
       }
     },
-    [meetingId, onElapsedChange, onError, recordSingleSegment, startAudioMeter]
+    [onError, startTimer, stopHardware, uploadChunk]
   );
 
-  const pauseRecording = useCallback(async () => {
-    if (!isRecordingRef.current || isPausedRef.current) return;
-    isPausedRef.current = true;
-    setIsPaused(true);
-    clearTimeout(cycleTimerRef.current);
+  const pauseRecording = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state === "recording") {
-      recorderRef.current.stop();
+      recorderRef.current.pause();
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      setIsPaused(true);
+      setAudioLevel(0);
+      setMicStatus("paused");
     }
-    if (meetingId) {
-      await meetingApi.setStatus(meetingId, "Paused").catch(() => {});
-    }
-  }, [meetingId]);
+  }, []);
 
-  const resumeRecording = useCallback(async () => {
-    if (!isRecordingRef.current || !isPausedRef.current) return;
-    isPausedRef.current = false;
-    setIsPaused(false);
-    if (meetingId) {
-      await meetingApi.setStatus(meetingId, "Recording").catch(() => {});
+  const resumeRecording = useCallback(() => {
+    if (recorderRef.current && recorderRef.current.state === "paused") {
+      recorderRef.current.resume();
+      startTimer();
+      setIsPaused(false);
+      setMicStatus("active");
     }
-    recordSingleSegment();
-  }, [meetingId, recordSingleSegment]);
+  }, [startTimer]);
 
   const stopRecording = useCallback(async () => {
-    isRecordingRef.current = false;
-    isPausedRef.current = false;
-    setIsRecording(false);
-    setIsPaused(false);
+    const targetId = activeMeetingIdRef.current;
+    clearTimers();
 
-    clearTimeout(cycleTimerRef.current);
-    clearInterval(elapsedTimerRef.current);
-
-    if (recorderRef.current && recorderRef.current.state === "recording") {
-      recorderRef.current.stop();
-    }
+    await new Promise((resolve) => {
+      const rec = recorderRef.current;
+      if (!rec || rec.state === "inactive") {
+        resolve();
+        return;
+      }
+      rec.onstop = () => resolve();
+      rec.stop();
+    });
 
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
-
-    cleanupAudioMeter();
-
-    if (meetingId) {
-      await new Promise((r) => setTimeout(r, 900));
-      return meetingApi.stopMeeting(meetingId);
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
     }
-    return null;
-  }, [cleanupAudioMeter, meetingId]);
+
+    setIsRecording(false);
+    setIsPaused(false);
+    setAudioLevel(0);
+    setMicStatus("idle");
+
+    await Promise.allSettled(uploadQueueRef.current);
+    uploadQueueRef.current = [];
+
+    if (!targetId) return null;
+    return await meetingApi.stopMeeting(targetId);
+  }, [clearTimers]);
 
   const resetTimer = useCallback(() => {
+    clearTimers();
     setElapsedSeconds(0);
+    setUploadingCount(0);
+    setIsRecording(false);
+    setIsPaused(false);
+    setAudioLevel(0);
+    setMicStatus("idle");
     chunkIndexRef.current = 0;
-    offsetSecondsRef.current = 0;
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      isRecordingRef.current = false;
-      clearTimeout(cycleTimerRef.current);
-      clearInterval(elapsedTimerRef.current);
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      cleanupAudioMeter();
-    };
-  }, [cleanupAudioMeter]);
+    uploadQueueRef.current = [];
+  }, [clearTimers]);
 
   return {
     isRecording,
     isPaused,
+    micStatus,
     elapsedSeconds,
-    audioLevel,
     uploadingCount,
+    pendingUploads: uploadingCount,
+    audioLevel,
     startRecording,
     pauseRecording,
     resumeRecording,

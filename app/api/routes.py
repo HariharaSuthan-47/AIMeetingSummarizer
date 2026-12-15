@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 
 from app.api.schemas import (
     AddBookmarkRequest,
+    CalendarEventCreate,
     ChunkStatus,
     CreateMeetingRequest,
     EditTranscriptRequest,
@@ -30,6 +31,37 @@ from app.services.whisper_service import whisper_service
 
 logger = logging.getLogger("meetmind.api.routes")
 router = APIRouter(prefix="/api/v1", tags=["Meetings, Audio & Reports"])
+
+# Matroska/WebM Cluster element ID (0x1F43B675) marks where media data begins after the EBML/Tracks header
+_WEBM_CLUSTER_MAGIC = b"\x1f\x43\xb6\x75"
+
+
+def _ensure_decodable_webm_chunk(raw_dir: Path, chunk_index: int, content: bytes, raw_path: Path) -> Path:
+    """
+    Browser MediaRecorder(timeslice) writes the WebM EBML header only in chunk 0.
+    Chunks 1+ are headerless Matroska clusters; prepending chunk 0's header makes each chunk
+    independently decodable by FFmpeg while also maintaining a continuous stream file.
+    """
+    stream_path = raw_dir / "live_stream.webm"
+    header_path = raw_dir / "_webm_header.bin"
+
+    # Append incoming bytes to continuous live stream for fast final merge
+    with stream_path.open("ab") as sf_out:
+        sf_out.write(content)
+
+    if chunk_index == 0:
+        cluster_pos = content.find(_WEBM_CLUSTER_MAGIC)
+        if cluster_pos > 0:
+            header_path.write_bytes(content[:cluster_pos])
+        raw_path.write_bytes(content)
+        return raw_path
+
+    # Prepend saved WebM header to headerless chunks 1..N if not already starting with EBML (0x1A45DFA3)
+    if header_path.exists() and not content.startswith(b"\x1a\x45\xdf\xa3"):
+        raw_path.write_bytes(header_path.read_bytes() + content)
+    else:
+        raw_path.write_bytes(content)
+    return raw_path
 
 
 def _run_chunk_pipeline(
@@ -220,7 +252,10 @@ async def upload_audio_chunk(
     if not content:
         raise HTTPException(status_code=400, detail="Empty audio chunk received.")
 
-    raw_path.write_bytes(content)
+    if ext.lower() == ".webm":
+        _ensure_decodable_webm_chunk(raw_dir, chunk_index, content, raw_path)
+    else:
+        raw_path.write_bytes(content)
 
     registered = await session_manager.register_chunk(
         meeting_id=meeting_id,
@@ -358,18 +393,44 @@ async def stop_and_finalize_meeting(meeting_id: str):
         raise HTTPException(status_code=404, detail="Meeting not found.")
     session_manager.load_session(session)
 
-    await session_manager.update_status(meeting_id, MeetingStatus.PROCESSING)
+    await session_manager.update_status(
+        meeting_id,
+        MeetingStatus.PROCESSING,
+        processing_stage="Finalizing live recording...",
+        processing_progress=40,
+    )
 
+    # Wait up to 15s for any active chunk transcriptions to finish
     for _ in range(30):
         pending = [c for c in session.chunks if c.status == ChunkStatus.PROCESSING]
         if not pending:
             break
         await asyncio.sleep(0.5)
 
-    raw_paths = [Path(c.raw_path) for c in session.chunks if c.raw_path]
-    enh_paths = [Path(c.enhanced_path) for c in session.chunks if c.enhanced_path]
-    if raw_paths:
-        try:
+    await session_manager.update_status(
+        meeting_id,
+        MeetingStatus.PROCESSING,
+        processing_stage="Merging recorded audio...",
+        processing_progress=80,
+    )
+
+    raw_dir = settings.AUDIO_RAW_DIR / meeting_id
+    stream_webm = raw_dir / "live_stream.webm"
+    raw_paths = [Path(c.raw_path) for c in session.chunks if c.raw_path and Path(c.raw_path).exists()]
+    enh_paths = [Path(c.enhanced_path) for c in session.chunks if c.enhanced_path and Path(c.enhanced_path).exists()]
+
+    try:
+        if stream_webm.exists() and stream_webm.stat().st_size > 0:
+            comb_raw = raw_dir / "full_original.wav"
+            await asyncio.to_thread(audio_processor.convert_to_wav, stream_webm, comb_raw)
+            session.combined_raw_audio = str(comb_raw)
+            if enh_paths:
+                _, comb_enh = await asyncio.to_thread(
+                    audio_processor.combine_meeting_audio, meeting_id, [], enh_paths
+                )
+                if comb_enh:
+                    session.combined_enhanced_audio = str(comb_enh)
+        elif raw_paths:
             comb_raw, comb_enh = await asyncio.to_thread(
                 audio_processor.combine_meeting_audio, meeting_id, raw_paths, enh_paths
             )
@@ -377,10 +438,15 @@ async def stop_and_finalize_meeting(meeting_id: str):
                 session.combined_raw_audio = str(comb_raw)
             if comb_enh:
                 session.combined_enhanced_audio = str(comb_enh)
-        except Exception as e:
-            logger.error(f"Audio merge warning for {meeting_id}: {e}")
+    except Exception as e:
+        logger.error(f"Audio merge warning for {meeting_id}: {e}")
 
-    await session_manager.update_status(meeting_id, MeetingStatus.COMPLETED)
+    await session_manager.update_status(
+        meeting_id,
+        MeetingStatus.COMPLETED,
+        processing_stage="Completed",
+        processing_progress=100,
+    )
     storage_service.save_meeting(session)
     return session
 
@@ -652,3 +718,30 @@ async def delete_uploaded_document(doc_id: str):
     if not deleted:
         raise HTTPException(status_code=404, detail="Document not found.")
     return {"status": "deleted", "document_id": doc_id}
+
+
+# =====================================================================
+# Calendar Events Endpoints
+# =====================================================================
+
+
+@router.get("/calendar/events")
+async def list_calendar_events(user_id: Optional[str] = None):
+    events = await asyncio.to_thread(storage_service.list_calendar_events, user_id)
+    return {"events": events}
+
+
+@router.post("/calendar/events")
+async def create_calendar_event(req: CalendarEventCreate):
+    created = await asyncio.to_thread(storage_service.create_calendar_event, req)
+    if not created:
+        raise HTTPException(status_code=400, detail="Failed to create calendar event.")
+    return {"message": "Event created", "event": created}
+
+
+@router.delete("/calendar/events/{event_id}")
+async def delete_calendar_event(event_id: str):
+    deleted = await asyncio.to_thread(storage_service.delete_calendar_event, event_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Calendar event not found.")
+    return {"status": "deleted", "event_id": event_id}

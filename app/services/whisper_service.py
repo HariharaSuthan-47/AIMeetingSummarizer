@@ -45,6 +45,7 @@ class WhisperService:
                 settings.WHISPER_MODEL_SIZE,
                 device=settings.WHISPER_DEVICE,
                 compute_type=settings.WHISPER_COMPUTE_TYPE,
+                cpu_threads=4,
             )
         return self._model
 
@@ -70,7 +71,7 @@ class WhisperService:
 
     @staticmethod
     def _prepare_clean_audio(wav_path: Path) -> tuple[np.ndarray, int, float, bytes]:
-        """Normalizes audio to 16kHz mono float32 and returns compact FLAC/WAV bytes."""
+        """Normalizes audio to 16kHz mono float32 and returns compact FLAC bytes."""
         audio, sr = sf.read(str(wav_path), dtype="float32")
         if audio.ndim > 1:
             audio = np.mean(audio, axis=1)
@@ -255,7 +256,7 @@ STRICT RULES:
         if gemini_segments is not None:
             return gemini_segments
 
-        # 2. Offline Fallback: Local Faster-Whisper
+        # 2. Offline Fallback: Local Faster-Whisper (fast beam_size=2 + 4 CPU threads)
         model = self._get_model()
         normalized = (language or "").strip().lower()
         lang_arg = None if normalized in ("", "auto", "all", "tanglish") else normalized
@@ -264,7 +265,7 @@ STRICT RULES:
             audio,
             language=lang_arg,
             task="transcribe",
-            beam_size=5,
+            beam_size=2,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 400},
             condition_on_previous_text=False,

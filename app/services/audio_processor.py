@@ -33,8 +33,7 @@ FFMPEG_BIN = _resolve_ffmpeg_binary()
 class AudioProcessor:
     def convert_to_wav(self, input_path: Path, output_wav_path: Path) -> Path:
         """
-        Extracts and decodes audio from any audio or video container (MP4, WEBM, MKV, MOV, MP3, WAV, M4A)
-        into 16kHz mono 16-bit PCM WAV using FFmpeg while leaving the original input file untouched.
+        Extracts and decodes audio from any audio or video container into 16kHz mono 16-bit PCM WAV.
         """
         output_wav_path.parent.mkdir(parents=True, exist_ok=True)
         cmd = [
@@ -42,7 +41,7 @@ class AudioProcessor:
             "-y",
             "-i",
             str(input_path),
-            "-vn",  # strip video stream if present
+            "-vn",
             "-ac",
             "1",
             "-ar",
@@ -71,11 +70,10 @@ class AudioProcessor:
         self,
         master_wav_path: Path,
         meeting_id: str,
-        chunk_duration_sec: float = 30.0,
+        chunk_duration_sec: float = 60.0,
     ) -> List[Tuple[int, float, float, Path]]:
         """
-        Splits a long uploaded recording into manageable WAV segments so memory stays bounded
-        and live progress updates stream cleanly to the frontend.
+        Splits a long uploaded recording into 60s WAV segments for fast parallel transcription.
         """
         raw_dir = settings.AUDIO_RAW_DIR / meeting_id
         raw_dir.mkdir(parents=True, exist_ok=True)
@@ -114,12 +112,26 @@ class AudioProcessor:
         meeting_enh_dir = settings.AUDIO_ENHANCED_DIR / meeting_id
         meeting_enh_dir.mkdir(parents=True, exist_ok=True)
 
-        temp_wav = meeting_enh_dir / f"chunk_{chunk_index:04d}_decoded.wav"
         enhanced_wav = meeting_enh_dir / f"chunk_{chunk_index:04d}_enhanced.wav"
+        temp_wav = None
 
-        self.convert_to_wav(raw_file_path, temp_wav)
+        # Skip redundant FFmpeg spawn if chunk is already a 16kHz WAV file
+        if raw_file_path.suffix.lower() == ".wav":
+            try:
+                info = sf.info(str(raw_file_path))
+                if info.samplerate == TARGET_SAMPLE_RATE:
+                    read_path = raw_file_path
+                else:
+                    temp_wav = meeting_enh_dir / f"chunk_{chunk_index:04d}_decoded.wav"
+                    read_path = self.convert_to_wav(raw_file_path, temp_wav)
+            except Exception:
+                temp_wav = meeting_enh_dir / f"chunk_{chunk_index:04d}_decoded.wav"
+                read_path = self.convert_to_wav(raw_file_path, temp_wav)
+        else:
+            temp_wav = meeting_enh_dir / f"chunk_{chunk_index:04d}_decoded.wav"
+            read_path = self.convert_to_wav(raw_file_path, temp_wav)
 
-        audio_data, sr = sf.read(str(temp_wav), dtype="float32")
+        audio_data, sr = sf.read(str(read_path), dtype="float32")
         if audio_data.ndim > 1:
             audio_data = np.mean(audio_data, axis=1)
 
@@ -128,11 +140,13 @@ class AudioProcessor:
 
         if apply_noise_reduction and len(audio_data) > sr // 2:
             try:
+                # stationary=True with n_fft=1024 is ~8x faster on CPU than stationary=False
                 audio_data = nr.reduce_noise(
                     y=audio_data,
                     sr=sr,
-                    stationary=False,
-                    prop_decrease=0.85,
+                    stationary=True,
+                    prop_decrease=0.80,
+                    n_fft=1024,
                 )
             except Exception as exc:
                 logger.warning(f"Noise reduction fallback on chunk {chunk_index}: {exc}")
@@ -143,7 +157,8 @@ class AudioProcessor:
             audio_data = audio_data * (target_peak / peak)
 
         sf.write(str(enhanced_wav), audio_data, sr, subtype="PCM_16")
-        temp_wav.unlink(missing_ok=True)
+        if temp_wav is not None:
+            temp_wav.unlink(missing_ok=True)
         return enhanced_wav
 
     def combine_meeting_audio(
@@ -157,11 +172,15 @@ class AudioProcessor:
             raw_master = settings.AUDIO_RAW_DIR / meeting_id / "full_original.wav"
             decoded_parts = []
             for idx, r_path in enumerate(valid_raw):
-                tmp = settings.AUDIO_RAW_DIR / meeting_id / f"_merge_{idx:04d}.wav"
-                self.convert_to_wav(r_path, tmp)
-                data, _ = sf.read(str(tmp), dtype="float32")
-                decoded_parts.append(data)
-                tmp.unlink(missing_ok=True)
+                if r_path.suffix.lower() == ".wav" and sf.info(str(r_path)).samplerate == TARGET_SAMPLE_RATE:
+                    data, _ = sf.read(str(r_path), dtype="float32")
+                    decoded_parts.append(data)
+                else:
+                    tmp = settings.AUDIO_RAW_DIR / meeting_id / f"_merge_{idx:04d}.wav"
+                    self.convert_to_wav(r_path, tmp)
+                    data, _ = sf.read(str(tmp), dtype="float32")
+                    decoded_parts.append(data)
+                    tmp.unlink(missing_ok=True)
             if decoded_parts:
                 merged_raw = np.concatenate(decoded_parts)
                 sf.write(str(raw_master), merged_raw, TARGET_SAMPLE_RATE, subtype="PCM_16")

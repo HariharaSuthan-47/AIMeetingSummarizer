@@ -3,22 +3,23 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
 from app.api.routes import router as main_router
 from app.config import settings
+from app.services.diarization_service import diarization_service
 from app.services.session_manager import session_manager
-import logging
-logging.getLogger("httpx").setLevel(logging.WARNING)
-
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     session_manager.bind_loop(asyncio.get_running_loop())
+    await asyncio.to_thread(diarization_service.load_model)
     yield
 
 
@@ -46,3 +47,5 @@ async def root():
         "version": settings.APP_VERSION,
         "docs": "/docs",
     }
+
+    

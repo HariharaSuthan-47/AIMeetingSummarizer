@@ -1,12 +1,16 @@
-import logging
-import threading
+from __future__ import annotations
+
 from dataclasses import dataclass
+import logging
 from pathlib import Path
-from typing import Dict, List
+from threading import RLock
+from typing import Dict, List, Optional
 
 import librosa
 import numpy as np
-import soundfile as sf
+from sklearn.cluster import AgglomerativeClustering
+import torch
+from pyannote.audio import Pipeline
 
 from app.config import settings
 
@@ -21,172 +25,189 @@ class DiarizationTurn:
 
 
 class DiarizationService:
-    def __init__(self):
-        self._pyannote_pipeline = None
-        self._pyannote_initialized = False
-        self._init_lock = threading.Lock()
-        self._meeting_centroids: Dict[str, List[np.ndarray]] = {}
-        self._meeting_pyannote_map: Dict[str, Dict[str, str]] = {}
+    def __init__(self) -> None:
+        self.pipeline: Optional[Pipeline] = None
+        self._load_attempted: bool = False
+        self._meeting_speaker_maps: Dict[str, Dict[str, str]] = {}
+        self._meeting_turns: Dict[str, List[DiarizationTurn]] = {}
+        self._meeting_lock = RLock()
 
-    def _ensure_pyannote(self) -> None:
-        if self._pyannote_initialized:
+    def load_model(self) -> None:
+        if self.pipeline is not None or self._load_attempted:
             return
-        with self._init_lock:
-            if self._pyannote_initialized:
-                return
-            self._pyannote_initialized = True
-            self._init_pyannote()
+        self._load_attempted = True
 
-    def _init_pyannote(self) -> None:
-        if not getattr(settings, "ENABLE_DIARIZATION", False):
-            logger.info("Pyannote diarization disabled; using acoustic speaker embedding tracker.")
+        if not settings.ENABLE_DIARIZATION:
+            logger.info("Diarization disabled via ENABLE_DIARIZATION=false.")
             return
-        token = (settings.HF_TOKEN or "").strip()
-        if not token:
-            logger.info("HF_TOKEN not set; using acoustic speaker embedding tracker.")
+
+        hf_token = (settings.HF_TOKEN or settings.HUGGINGFACE_TOKEN or "").strip()
+        if not hf_token:
+            logger.warning("HF_TOKEN missing; Pyannote disabled, using acoustic clustering fallback.")
             return
+
         try:
-            from pyannote.audio import Pipeline
-
-            try:
-                self._pyannote_pipeline = Pipeline.from_pretrained(
-                    "pyannote/speaker-diarization-3.1",
-                    token=token,
+            self.pipeline = Pipeline.from_pretrained(
+                "pyannote/speaker-diarization-3.1",
+                token=hf_token,
+            )
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            self.pipeline.to(device)
+            logger.info(f"Pyannote speaker-diarization-3.1 loaded on {device}")
+        except Exception as e:
+            error_text = str(e)
+            if "403" in error_text or "gated repo" in error_text.lower():
+                logger.warning(
+                    "Pyannote model access is not granted for this Hugging Face account. "
+                    "Accept the model agreements and restart the server; using acoustic clustering fallback."
                 )
-            except TypeError:
-                self._pyannote_pipeline = Pipeline.from_pretrained(
-                    "pyannote/speaker-diarization-3.1",
-                    use_auth_token=token,
-                )
-            logger.info("Loaded pyannote/speaker-diarization-3.1 pipeline.")
-        except Exception as exc:
-            logger.warning(f"Pyannote unavailable, falling back to acoustic clustering: {exc}")
-            self._pyannote_pipeline = None
+            else:
+                logger.warning("Pyannote unavailable; using acoustic clustering fallback: %s", e)
+            self.pipeline = None
 
     def reset_meeting(self, meeting_id: str) -> None:
-        self._meeting_centroids.pop(meeting_id, None)
-        self._meeting_pyannote_map.pop(meeting_id, None)
-
-    def _extract_voice_embedding(self, seg_audio: np.ndarray, sr: int) -> np.ndarray:
-        # Peak-normalize segment so volume differences don't distort timbre
-        peak = np.max(np.abs(seg_audio))
-        if peak > 1e-6:
-            seg_audio = seg_audio / peak
-
-        # Skip MFCC[0] (overall loudness) so it doesn't dominate cosine similarity
-        mfcc = librosa.feature.mfcc(y=seg_audio, sr=sr, n_mfcc=20)[1:]
-        mfcc_delta = librosa.feature.delta(mfcc)
-
-        # Fundamental frequency (pitch) & brightness distinguish male/female/different speakers
-        f0 = librosa.yin(seg_audio, fmin=65, fmax=400, sr=sr)
-        voiced_f0 = f0[(f0 > 70) & (f0 < 380)]
-        pitch_mean = float(np.median(voiced_f0)) / 100.0 if len(voiced_f0) > 0 else 1.5
-        pitch_std = float(np.std(voiced_f0)) / 50.0 if len(voiced_f0) > 0 else 0.5
-
-        centroid = librosa.feature.spectral_centroid(y=seg_audio, sr=sr)[0]
-        cent_mean = float(np.mean(centroid)) / 2000.0
-
-        features = np.concatenate(
-            [
-                np.mean(mfcc, axis=1) / 20.0,
-                np.std(mfcc, axis=1) / 15.0,
-                np.mean(mfcc_delta, axis=1) / 5.0,
-                np.array([pitch_mean * 3.0, pitch_std, cent_mean * 2.0], dtype=np.float32),
-            ]
-        )
-        return features.astype(np.float32)
-
-    def _match_or_register_speaker(self, meeting_id: str, embedding: np.ndarray) -> str:
-        centroids = self._meeting_centroids.setdefault(meeting_id, [])
-        norm = np.linalg.norm(embedding)
-        if norm > 0:
-            embedding = embedding / norm
-
-        if not centroids:
-            centroids.append(embedding)
-            return "Speaker 1"
-
-        similarities = [float(np.dot(embedding, c)) for c in centroids]
-        best_idx = int(np.argmax(similarities))
-        best_sim = similarities[best_idx]
-
-        # 0.78 threshold cleanly separates distinct speakers without over-splitting
-        if best_sim >= 0.78 or len(centroids) >= 6:
-            centroids[best_idx] = 0.8 * centroids[best_idx] + 0.2 * embedding
-            centroids[best_idx] /= np.linalg.norm(centroids[best_idx]) + 1e-8
-            return f"Speaker {best_idx + 1}"
-
-        centroids.append(embedding)
-        return f"Speaker {len(centroids)}"
+        """Clear speaker-label state when a meeting is created or deleted."""
+        with self._meeting_lock:
+            self._meeting_speaker_maps.pop(str(meeting_id), None)
+            self._meeting_turns.pop(str(meeting_id), None)
 
     def diarize_chunk(
-        self, wav_path: Path, meeting_id: str, chunk_offset: float
+        self,
+        wav_path: str | Path,
+        meeting_id: str,
+        chunk_offset: float = 0.0,
     ) -> List[DiarizationTurn]:
-        self._ensure_pyannote()
-        if self._pyannote_pipeline is not None:
-            try:
-                diarization = self._pyannote_pipeline(str(wav_path))
-                annotation = getattr(diarization, "speaker_diarization", diarization)
-                turns: List[DiarizationTurn] = []
-                label_map = self._meeting_pyannote_map.setdefault(meeting_id, {})
-                for turn, _, raw_speaker in annotation.itertracks(yield_label=True):
-                    if raw_speaker not in label_map:
-                        label_map[raw_speaker] = f"Speaker {len(label_map) + 1}"
-                    turns.append(
-                        DiarizationTurn(
-                            start=round(chunk_offset + turn.start, 2),
-                            end=round(chunk_offset + turn.end, 2),
-                            speaker=label_map[raw_speaker],
-                        )
+        """Diarize one recording and return absolute-timestamp turns for a meeting."""
+        meeting_key = str(meeting_id)
+        local_turns = self.diarize(wav_path)
+
+        with self._meeting_lock:
+            speaker_map = self._meeting_speaker_maps.setdefault(meeting_key, {})
+
+            absolute_turns: List[DiarizationTurn] = []
+            for turn in local_turns:
+                raw_label = str(turn.speaker)
+                if raw_label not in speaker_map:
+                    speaker_number = len(speaker_map)
+                    speaker_map[raw_label] = f"SPEAKER_{speaker_number:02d}"
+
+                absolute_turns.append(
+                    DiarizationTurn(
+                        start=round(turn.start + chunk_offset, 3),
+                        end=round(turn.end + chunk_offset, 3),
+                        speaker=speaker_map[raw_label],
                     )
-                if turns:
-                    return turns
-            except Exception as exc:
-                logger.warning(f"Pyannote chunk inference failed, using fallback: {exc}")
+                )
 
-        audio, sr = sf.read(str(wav_path), dtype="float32")
-        if audio.ndim > 1:
-            audio = np.mean(audio, axis=1)
+            meeting_turns = self._meeting_turns.setdefault(meeting_key, [])
+            meeting_turns.extend(absolute_turns)
+            meeting_turns = self._merge_adjacent_turns(meeting_turns)
+            self._meeting_turns[meeting_key] = meeting_turns
 
-        total_dur = len(audio) / float(sr)
-        if total_dur < 0.2:
+            return absolute_turns
+
+    def get_meeting_turns(self, meeting_id: str) -> List[DiarizationTurn]:
+        with self._meeting_lock:
+            return list(self._meeting_turns.get(str(meeting_id), []))
+
+    def diarize(
+        self,
+        audio_path: str | Path,
+        num_speakers: Optional[int] = None,
+        min_speakers: int = 1,
+        max_speakers: int = 6,
+    ) -> List[DiarizationTurn]:
+        if not settings.ENABLE_DIARIZATION:
             return []
 
-        intervals = librosa.effects.split(audio, top_db=26)
-        if len(intervals) == 0:
-            return [
+        if self.pipeline is None and not self._load_attempted:
+            self.load_model()
+
+        audio_path_str = str(audio_path)
+
+        if self.pipeline is not None:
+            try:
+                kwargs = {}
+                if num_speakers is not None:
+                    kwargs["num_speakers"] = num_speakers
+                else:
+                    kwargs["min_speakers"] = min_speakers
+                    kwargs["max_speakers"] = max_speakers
+
+                diarization = self.pipeline(audio_path_str, **kwargs)
+                turns: List[DiarizationTurn] = []
+                for turn, _, speaker in diarization.itertracks(yield_label=True):
+                    turns.append(
+                        DiarizationTurn(
+                            start=round(float(turn.start), 3),
+                            end=round(float(turn.end), 3),
+                            speaker=str(speaker),
+                        )
+                    )
+                return self._merge_adjacent_turns(turns)
+            except Exception as e:
+                logger.warning(f"Pyannote inference failed, using acoustic fallback: {e}")
+
+        return self._acoustic_fallback(audio_path_str, num_speakers=num_speakers)
+
+    def _acoustic_fallback(
+        self,
+        audio_path: str,
+        num_speakers: Optional[int] = None,
+        window_sec: float = 2.0,
+    ) -> List[DiarizationTurn]:
+        try:
+            y, sr = librosa.load(audio_path, sr=settings.SAMPLE_RATE, mono=True)
+            duration = len(y) / sr
+            if duration < 0.5:
+                return [DiarizationTurn(start=0.0, end=round(duration, 3), speaker="SPEAKER_00")]
+
+            step = int(window_sec * sr)
+            features = []
+            timestamps = []
+
+            for start_sample in range(0, len(y), step):
+                chunk = y[start_sample : start_sample + step]
+                if len(chunk) < int(0.4 * sr):
+                    continue
+                mfcc = librosa.feature.mfcc(y=chunk, sr=sr, n_mfcc=20)
+                features.append(np.mean(mfcc, axis=1))
+                t_start = start_sample / sr
+                t_end = min((start_sample + len(chunk)) / sr, duration)
+                timestamps.append((t_start, t_end))
+
+            if len(features) <= 1:
+                return [DiarizationTurn(start=0.0, end=round(duration, 3), speaker="SPEAKER_00")]
+
+            X = np.array(features)
+            n_clusters = num_speakers if num_speakers else min(2, len(X))
+            labels = AgglomerativeClustering(n_clusters=n_clusters).fit_predict(X)
+
+            turns = [
                 DiarizationTurn(
-                    start=round(chunk_offset, 2),
-                    end=round(chunk_offset + total_dur, 2),
-                    speaker="Speaker 1",
+                    start=round(t_start, 3),
+                    end=round(t_end, 3),
+                    speaker=f"SPEAKER_{int(label):02d}",
                 )
+                for (t_start, t_end), label in zip(timestamps, labels)
             ]
+            return self._merge_adjacent_turns(turns)
+        except Exception as e:
+            logger.error(f"Acoustic diarization fallback failed: {e}")
+            return []
 
-        turns: List[DiarizationTurn] = []
-        for start_sample, end_sample in intervals:
-            seg_audio = audio[start_sample:end_sample]
-            # Ignore tiny breaths/clicks (< 0.6s) so they don't create false speakers
-            if len(seg_audio) < int(0.6 * sr):
-                continue
-
-            embedding = self._extract_voice_embedding(seg_audio, sr)
-            speaker_label = self._match_or_register_speaker(meeting_id, embedding)
-
-            seg_start = round(chunk_offset + (start_sample / float(sr)), 2)
-            seg_end = round(chunk_offset + (end_sample / float(sr)), 2)
-
-            if turns and turns[-1].speaker == speaker_label and (seg_start - turns[-1].end) < 0.8:
-                turns[-1].end = seg_end
+    @staticmethod
+    def _merge_adjacent_turns(turns: List[DiarizationTurn], gap_threshold: float = 0.4) -> List[DiarizationTurn]:
+        if not turns:
+            return []
+        merged = [turns[0]]
+        for current in turns[1:]:
+            prev = merged[-1]
+            if current.speaker == prev.speaker and (current.start - prev.end) <= gap_threshold:
+                prev.end = max(prev.end, current.end)
             else:
-                turns.append(DiarizationTurn(start=seg_start, end=seg_end, speaker=speaker_label))
-
-        return turns or [
-            DiarizationTurn(
-                start=round(chunk_offset, 2),
-                end=round(chunk_offset + total_dur, 2),
-                speaker="Speaker 1",
-            )
-        ]
+                merged.append(current)
+        return merged
 
 
 diarization_service = DiarizationService()

@@ -48,7 +48,6 @@ export function MeetingProvider({ children }) {
   const savedSession = useRef(loadSessionState()).current;
   const [preferences, setPreferences] = useState(loadPreferences);
 
-  // Persistent Studio Form & Active Recording State across route changes
   const [studioForm, setStudioForm] = useState(
     savedSession?.studioForm || {
       title: "",
@@ -63,14 +62,12 @@ export function MeetingProvider({ children }) {
   const [liveBookmarks, setLiveBookmarks] = useState(savedSession?.liveBookmarks || []);
   const [liveChunks, setLiveChunks] = useState(savedSession?.liveChunks || []);
   const [statusText, setStatusText] = useState(savedSession?.statusText || "Ready");
-  const [savedElapsedSeconds, setSavedElapsedSeconds] = useState(
-    savedSession?.elapsedSeconds || 0
-  );
   const [recordingError, setRecordingError] = useState("");
   const [isCreatingSession, setIsCreatingSession] = useState(false);
   const [isFinalizingSession, setIsFinalizingSession] = useState(false);
 
-  // Cached Meetings List, Detail Dictionary & Speaker Analytics Cache
+  const latestElapsedRef = useRef(savedSession?.elapsedSeconds || 0);
+
   const [meetingsList, setMeetingsList] = useState([]);
   const [meetingsLoaded, setMeetingsLoaded] = useState(false);
   const [meetingsLoading, setMeetingsLoading] = useState(false);
@@ -109,32 +106,36 @@ export function MeetingProvider({ children }) {
     });
   }, []);
 
-  // Persist lightweight session metadata & results to sessionStorage
+  // Persist session metadata only when structural state changes
   useEffect(() => {
-    try {
-      const snapshot = {
-        studioForm,
-        activeMeeting: activeMeeting
-          ? {
-              id: activeMeeting.id,
-              title: activeMeeting.title,
-              status: activeMeeting.status,
-              language: activeMeeting.language,
-              enable_noise_reduction: activeMeeting.enable_noise_reduction,
-              created_at: activeMeeting.created_at,
-            }
-          : null,
-        liveTranscript,
-        liveSpeakers,
-        liveBookmarks,
-        liveChunks,
-        statusText,
-        elapsedSeconds: savedElapsedSeconds,
-      };
-      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // Ignore sessionStorage errors
-    }
+    const timer = setTimeout(() => {
+      try {
+        const snapshot = {
+          studioForm,
+          activeMeeting: activeMeeting
+            ? {
+                id: activeMeeting.id,
+                title: activeMeeting.title,
+                status: activeMeeting.status,
+                language: activeMeeting.language,
+                enable_noise_reduction: activeMeeting.enable_noise_reduction,
+                created_at: activeMeeting.created_at,
+              }
+            : null,
+          liveTranscript,
+          liveSpeakers,
+          liveBookmarks,
+          liveChunks,
+          statusText,
+          elapsedSeconds: latestElapsedRef.current,
+        };
+        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // Ignore sessionStorage errors
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
   }, [
     studioForm,
     activeMeeting,
@@ -143,10 +144,9 @@ export function MeetingProvider({ children }) {
     liveBookmarks,
     liveChunks,
     statusText,
-    savedElapsedSeconds,
   ]);
 
-  // Restore active meeting state from backend after browser refresh if activeMeeting.id exists
+  // Restore active meeting state from backend after browser refresh
   useEffect(() => {
     if (!savedSession?.activeMeeting?.id) return;
     meetingApi
@@ -225,14 +225,22 @@ export function MeetingProvider({ children }) {
     });
   }, []);
 
+  const handleElapsedChange = useCallback((sec) => {
+    latestElapsedRef.current = sec;
+  }, []);
+
   const recorder = useAudioRecorder({
     meetingId: activeMeeting?.id,
-    initialElapsedSeconds: savedElapsedSeconds,
+    initialElapsedSeconds: latestElapsedRef.current,
     initialChunkIndex: liveChunks.length,
-    onElapsedChange: setSavedElapsedSeconds,
+    onElapsedChange: handleElapsedChange,
     onChunkUploaded: handleChunkUploaded,
-    onError: (msg) => setRecordingError(msg),
+    onError: setRecordingError,
   });
+
+  // Keep stable refs to recorder methods so callbacks never recreate on 1s ticks
+  const recorderActionsRef = useRef(recorder);
+  recorderActionsRef.current = recorder;
 
   const createAndStartSession = useCallback(async () => {
     setRecordingError("");
@@ -245,31 +253,35 @@ export function MeetingProvider({ children }) {
         language: studioForm.language,
         enable_noise_reduction: studioForm.noiseReduction,
       });
-      setActiveMeeting(created);
+
       setLiveTranscript([]);
       setLiveSpeakers([]);
       setLiveBookmarks([]);
       setLiveChunks([]);
-      setSavedElapsedSeconds(0);
-      recorder.resetTimer();
-      setStatusText(created.status || "Recording");
+      latestElapsedRef.current = 0;
+      recorderActionsRef.current.resetTimer();
+      setActiveMeeting(created);
+      setStatusText("Recording");
       setMeetingsLoaded(false);
-      await recorder.startRecording(created.id);
+
+      await recorderActionsRef.current.startRecording(created.id);
       return created;
     } catch (err) {
-      setRecordingError(`Backend connection error: ${err.message}`);
+      setRecordingError(`Recording start failed: ${err.message}`);
+      setStatusText("Failed");
       return null;
     } finally {
       setIsCreatingSession(false);
     }
-  }, [studioForm, recorder]);
+  }, [studioForm]);
 
   const stopAndFinalizeSession = useCallback(async () => {
     if (!activeMeeting?.id) return null;
     setIsFinalizingSession(true);
+    setStatusText("Processing");
     setRecordingError("");
     try {
-      const finalized = await recorder.stopRecording();
+      const finalized = await recorderActionsRef.current.stopRecording();
       if (finalized) {
         setMeetingDetailsCache((prev) => ({ ...prev, [finalized.id]: finalized }));
         setMeetingsLoaded(false);
@@ -278,7 +290,7 @@ export function MeetingProvider({ children }) {
         setLiveSpeakers([]);
         setLiveBookmarks([]);
         setLiveChunks([]);
-        setSavedElapsedSeconds(0);
+        latestElapsedRef.current = 0;
         setStatusText("Ready");
         setStudioForm((prev) => ({ ...prev, title: "" }));
         sessionStorage.removeItem(SESSION_STORAGE_KEY);
@@ -286,11 +298,12 @@ export function MeetingProvider({ children }) {
       return finalized;
     } catch (err) {
       setRecordingError(`Failed to finalize meeting: ${err.message}`);
+      setStatusText("Failed");
       return null;
     } finally {
       setIsFinalizingSession(false);
     }
-  }, [activeMeeting, recorder]);
+  }, [activeMeeting]);
 
   const discardActiveSession = useCallback(() => {
     setActiveMeeting(null);
@@ -298,19 +311,19 @@ export function MeetingProvider({ children }) {
     setLiveSpeakers([]);
     setLiveBookmarks([]);
     setLiveChunks([]);
-    setSavedElapsedSeconds(0);
-    recorder.resetTimer();
+    latestElapsedRef.current = 0;
+    recorderActionsRef.current.resetTimer();
     setStatusText("Ready");
     setRecordingError("");
     sessionStorage.removeItem(SESSION_STORAGE_KEY);
-  }, [recorder]);
+  }, []);
 
   const addLiveBookmark = useCallback(
     async ({ timestamp, label, note = "", segmentType = "bookmark" }) => {
       if (!activeMeeting?.id) return;
       try {
         const res = await meetingApi.addBookmark(activeMeeting.id, {
-          timestamp: timestamp ?? recorder.elapsedSeconds,
+          timestamp: timestamp ?? latestElapsedRef.current,
           label,
           note,
           segment_type: segmentType,
@@ -324,7 +337,7 @@ export function MeetingProvider({ children }) {
         setRecordingError(err.message);
       }
     },
-    [activeMeeting, recorder.elapsedSeconds]
+    [activeMeeting]
   );
 
   const retryLiveChunk = useCallback(
@@ -339,7 +352,6 @@ export function MeetingProvider({ children }) {
     [activeMeeting]
   );
 
-  // Register newly uploaded audio/video meeting into state caches
   const registerUploadedMeeting = useCallback((meeting) => {
     if (!meeting?.id) return;
     setMeetingDetailsCache((prev) => ({ ...prev, [meeting.id]: meeting }));
@@ -350,7 +362,6 @@ export function MeetingProvider({ children }) {
     setMeetingsLoaded(true);
   }, []);
 
-  // Meetings List Fetch with Cache Protection
   const fetchMeetings = useCallback(
     async (search = "", force = false) => {
       if (!force && meetingsLoaded && search === meetingsSearchQuery) {
@@ -386,7 +397,6 @@ export function MeetingProvider({ children }) {
     });
   }, []);
 
-  // Meeting Detail Fetch with Cache Protection
   const fetchMeetingDetail = useCallback(
     async (meetingId, force = false) => {
       if (!force && meetingDetailsCache[meetingId]) {
@@ -399,7 +409,6 @@ export function MeetingProvider({ children }) {
     [meetingDetailsCache]
   );
 
-  // Speaker Analytics Fetch with Cache Protection
   const fetchSpeakerAnalytics = useCallback(
     async (meetingId, force = false) => {
       if (!force && speakerAnalyticsCache[meetingId]) {
@@ -412,7 +421,6 @@ export function MeetingProvider({ children }) {
     [speakerAnalyticsCache]
   );
 
-  // Duplicate-safe AI Summarization
   const generateMeetingSummary = useCallback(
     async (meetingId, forceRegenerate = false) => {
       if (summarizingIds[meetingId]) return null;
@@ -515,7 +523,6 @@ export function MeetingProvider({ children }) {
       preferences,
       updatePreferences,
       backendStatus,
-      // Studio state
       studioForm,
       setStudioForm,
       activeMeeting,
@@ -536,7 +543,6 @@ export function MeetingProvider({ children }) {
       addLiveBookmark,
       retryLiveChunk,
       registerUploadedMeeting,
-      // Meetings & Detail cache
       meetingsList,
       meetingsLoaded,
       meetingsLoading,

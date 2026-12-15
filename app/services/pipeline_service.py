@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 from pathlib import Path
 
@@ -24,7 +25,7 @@ class UploadPipelineService:
     ) -> None:
         """
         Unified processing pipeline for uploaded audio or video files:
-        Extract/Decode WAV -> Validate -> Full-File Diarize -> Enhance & Transcribe Chunks -> Save.
+        Extract/Decode WAV -> Validate -> Full-File Diarize -> Parallel Enhance & Transcribe -> Save.
         """
         try:
             diarization_service.reset_meeting(meeting_id)
@@ -56,13 +57,12 @@ class UploadPipelineService:
             if session:
                 session.duration_seconds = total_duration
                 session.combined_raw_audio = str(master_raw_wav)
-                storage_service.save_meeting(session)
 
             session_manager.run_sync(
                 session_manager.update_status(
                     meeting_id,
                     MeetingStatus.PROCESSING,
-                    processing_stage="Running speaker diarization across recording",
+                    processing_stage="Analyzing speakers across recording",
                     processing_progress=20,
                 )
             )
@@ -74,10 +74,11 @@ class UploadPipelineService:
                 chunk_offset=0.0,
             )
 
+            # 60s chunks cut Gemini/Whisper API overhead in half while preserving timestamps
             chunks = audio_processor.split_wav_into_chunks(
                 master_wav_path=master_raw_wav,
                 meeting_id=meeting_id,
-                chunk_duration_sec=30.0,
+                chunk_duration_sec=60.0,
             )
             if not chunks:
                 raise ValueError(
@@ -85,19 +86,9 @@ class UploadPipelineService:
                 )
 
             total_chunks = len(chunks)
-            enh_paths: list[Path] = []
 
+            # Register all chunks upfront in chronological order
             for idx, start_offset, dur, chunk_path in chunks:
-                pct = 25 + int(((idx + 1) / total_chunks) * 65)
-                session_manager.run_sync(
-                    session_manager.update_status(
-                        meeting_id,
-                        MeetingStatus.PROCESSING,
-                        processing_stage=f"Enhancing & transcribing segment {idx + 1}/{total_chunks}",
-                        processing_progress=pct,
-                    )
-                )
-
                 session_manager.run_sync(
                     session_manager.register_chunk(
                         meeting_id=meeting_id,
@@ -108,21 +99,29 @@ class UploadPipelineService:
                     )
                 )
 
+            session_manager.run_sync(
+                session_manager.update_status(
+                    meeting_id,
+                    MeetingStatus.PROCESSING,
+                    processing_stage=f"Transcribing {total_chunks} audio segment(s) in parallel...",
+                    processing_progress=30,
+                )
+            )
+
+            def _process_single_chunk(item):
+                idx, start_offset, dur, chunk_path = item
                 enhanced_path = audio_processor.enhance_chunk(
                     raw_file_path=chunk_path,
                     meeting_id=meeting_id,
                     chunk_index=idx,
                     apply_noise_reduction=apply_noise_reduction,
                 )
-                enh_paths.append(enhanced_path)
-
                 chunk_end = start_offset + dur
                 chunk_turns = [
                     t
                     for t in full_turns
                     if t.end > start_offset and t.start < chunk_end
                 ]
-
                 segments = whisper_service.transcribe_and_align(
                     wav_path=enhanced_path,
                     chunk_index=idx,
@@ -130,20 +129,46 @@ class UploadPipelineService:
                     diarization_turns=chunk_turns,
                     language=language,
                 )
+                return idx, enhanced_path, segments
 
-                updated = session_manager.run_sync(
-                    session_manager.complete_chunk(
-                        meeting_id=meeting_id,
-                        chunk_index=idx,
-                        enhanced_path=str(enhanced_path),
-                        new_segments=segments,
+            completed_count = 0
+            enh_paths_by_idx: dict[int, Path] = {}
+            max_workers = min(3, total_chunks)
+
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = {
+                    pool.submit(_process_single_chunk, item): item[0]
+                    for item in chunks
+                }
+                for fut in as_completed(futures):
+                    idx, enhanced_path, segments = fut.result()
+                    enh_paths_by_idx[idx] = enhanced_path
+                    completed_count += 1
+
+                    session_manager.run_sync(
+                        session_manager.complete_chunk(
+                            meeting_id=meeting_id,
+                            chunk_index=idx,
+                            enhanced_path=str(enhanced_path),
+                            new_segments=segments,
+                        )
                     )
-                )
-                if updated:
-                    storage_service.save_meeting(updated)
 
+                    pct = 30 + int((completed_count / total_chunks) * 60)
+                    session_manager.run_sync(
+                        session_manager.update_status(
+                            meeting_id,
+                            MeetingStatus.PROCESSING,
+                            processing_stage=f"Transcribed {completed_count}/{total_chunks} segment(s)",
+                            processing_progress=pct,
+                        )
+                    )
+
+            ordered_enh_paths = [
+                enh_paths_by_idx[i] for i in sorted(enh_paths_by_idx.keys())
+            ]
             _, comb_enh = audio_processor.combine_meeting_audio(
-                meeting_id, [], enh_paths
+                meeting_id, [], ordered_enh_paths
             )
             session = session_manager.get_session(meeting_id)
             if session and comb_enh:

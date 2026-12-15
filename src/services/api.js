@@ -258,3 +258,21 @@ export const documentApi = {
       method: "DELETE",
     }),
 };
+
+export const calendarApi = {
+  listEvents: (userId = "", options = {}) => {
+    const query = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
+    return apiJson(`/calendar/events${query}`, options);
+  },
+
+  createEvent: (payload) =>
+    apiJson("/calendar/events", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteEvent: (eventId) =>
+    apiJson(`/calendar/events/${eventId}`, {
+      method: "DELETE",
+    }),
+};

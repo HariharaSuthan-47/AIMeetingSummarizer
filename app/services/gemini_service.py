@@ -17,7 +17,7 @@ from app.config import settings
 logger = logging.getLogger("meetmind.gemini")
 
 MAX_DOCUMENT_CHARS = 32000
-GEMINI_TIMEOUT_MS = 25_000  # 25 seconds timeout so requests never hang forever
+GEMINI_TIMEOUT_MS = 12_000  # 12s fast timeout so a slow endpoint never blocks transcription
 
 
 class _ActionItemSchema(BaseModel):
@@ -75,6 +75,7 @@ def _compact_text_for_tokens(text: str, max_chars: int = MAX_DOCUMENT_CHARS) -> 
 class GeminiService:
     def __init__(self):
         self._clients_cache: dict[str, genai.Client] = {}
+        self._preferred_model: Optional[str] = None
         self.client: Optional[genai.Client] = None
         keys = settings.gemini_api_keys_list
         if keys:
@@ -102,14 +103,20 @@ class GeminiService:
         return clients
 
     def _get_models(self) -> list[str]:
-        models = []
+        models: list[str] = []
+        # Prioritize fast, responsive models first and skip known 504-timing-out experimental names
         for candidate in (
-            settings.GEMINI_MODEL.strip(),
+            self._preferred_model or "",
             getattr(settings, "GEMINI_FALLBACK_MODEL", "").strip(),
+            settings.GEMINI_MODEL.strip(),
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
         ):
-            if candidate and candidate not in models:
+            if not candidate or candidate == "gemini-3.8-flash":
+                continue
+            if candidate not in models:
                 models.append(candidate)
-        return models or ["gemini-3.5-flash"]
+        return models or ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
 
     def _generate_json_with_fallback(self, prompt: str, schema: type[BaseModel]) -> dict:
         clients = self._get_clients()
@@ -138,6 +145,7 @@ class GeminiService:
                         raise RuntimeError(
                             f"Empty response from Gemini model {model_name}."
                         )
+                    self._preferred_model = model_name
                     logger.info("Gemini model '%s' succeeded.", model_name)
                     return json.loads(response.text)
                 except Exception as exc:

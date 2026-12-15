@@ -13,5 +13,23 @@ export default defineConfig({
   server: {
     port: 5173,
     open: true,
+    watch: {
+      ignored: [
+        "**/backend/**",
+        "**/uploads/**",
+        "**/storage/**",
+        "**/data/**",
+        "**/*.db",
+        "**/*.sqlite*",
+        "**/*.wav",
+        "**/*.mp3",
+        "**/*.webm",
+        "**/*.m4a",
+        "**/*.mp4",
+        "**/__pycache__/**",
+        "**/.venv/**",
+        "**/venv/**",
+      ],
+    },
   },
 });

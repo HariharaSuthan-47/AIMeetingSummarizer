@@ -1,4 +1,4 @@
-import React from "react";
+import React, { memo } from "react";
 import {
   Mic,
   MicOff,
@@ -8,17 +8,19 @@ import {
   RotateCcw,
   Download,
   Radio,
+  Loader2,
 } from "lucide-react";
 import { audioService } from "../../services/audioService";
 
 function formatClock(sec) {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
+  const safeSec = Number.isFinite(sec) ? Math.max(0, Math.floor(sec)) : 0;
+  const h = Math.floor(safeSec / 3600);
+  const m = Math.floor((safeSec % 3600) / 60);
+  const s = safeSec % 60;
   return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
 }
 
-export default function VoiceRecorder({
+function VoiceRecorder({
   meetingId,
   status,
   micStatus,
@@ -40,9 +42,9 @@ export default function VoiceRecorder({
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-4 dark:border-slate-800">
         <div className="flex items-center gap-3">
           <div
-            className={`flex h-11 w-11 items-center justify-center rounded-full ${
+            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors duration-200 ${
               isRecording
-                ? "animate-pulse bg-rose-500/15 text-rose-500"
+                ? "bg-rose-500/15 text-rose-500"
                 : isPaused
                 ? "bg-amber-500/15 text-amber-500"
                 : "bg-slate-200/70 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
@@ -61,7 +63,7 @@ export default function VoiceRecorder({
                 </span>
               )}
             </div>
-            <p className="font-mono text-3xl font-bold text-slate-900 dark:text-white">
+            <p className="font-mono text-3xl font-bold tabular-nums text-slate-900 dark:text-white">
               {formatClock(elapsedSeconds)}
             </p>
           </div>
@@ -69,18 +71,19 @@ export default function VoiceRecorder({
 
         <div className="text-left text-xs text-slate-500 sm:text-right">
           <div>
-            Microphone: <strong className="uppercase">{micStatus}</strong>
+            Microphone: <strong className="uppercase">{micStatus || "idle"}</strong>
           </div>
           <div>
             Upload Queue:{" "}
-            <strong>
+            <strong className="tabular-nums">
               {pendingUploads > 0 ? `${pendingUploads} chunk(s) syncing...` : "All synced"}
             </strong>
           </div>
         </div>
       </div>
 
-      <div className="mt-5 flex flex-wrap items-center gap-3">
+      {/* Fixed min-h-[42px] prevents layout collapse/flicker when switching to Processing */}
+      <div className="mt-5 flex min-h-[42px] flex-wrap items-center gap-3">
         {(status === "Ready" || status === "Failed") && (
           <button
             type="button"
@@ -132,9 +135,10 @@ export default function VoiceRecorder({
         )}
 
         {isProcessing && (
-          <span className="text-sm font-medium text-indigo-500">
-            Finalizing audio tracks and aligning remaining segments...
-          </span>
+          <div className="inline-flex min-h-[42px] items-center gap-2 text-sm font-medium text-indigo-500">
+            <Loader2 size={16} className="animate-spin" />
+            <span>Finalizing audio tracks and aligning remaining segments...</span>
+          </div>
         )}
 
         {isCompleted && meetingId && (
@@ -150,3 +154,5 @@ export default function VoiceRecorder({
     </div>
   );
 }
+
+export default memo(VoiceRecorder);

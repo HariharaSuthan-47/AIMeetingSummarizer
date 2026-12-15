@@ -4,7 +4,13 @@ import os
 import threading
 from typing import Any, List, Optional
 
-from app.api.schemas import MeetingRecord, MeetingStatus, StructuredSummary, TranscriptSegment
+from app.api.schemas import (
+    CalendarEventCreate,
+    MeetingRecord,
+    MeetingStatus,
+    StructuredSummary,
+    TranscriptSegment,
+)
 from app.config import settings
 
 logger = logging.getLogger("meetmind.storage")
@@ -299,6 +305,52 @@ class StorageService:
                 logger.warning(f"Supabase delete failed: {e}")
 
         return existed
+
+    def list_calendar_events(self, user_id: Optional[str] = None) -> List[dict[str, Any]]:
+        if not self.supabase:
+            return []
+        try:
+            query = self.supabase.table("calendar_events").select("*").order("start_time", desc=False)
+            if user_id and user_id != "default":
+                query = query.eq("user_id", user_id)
+            res = query.execute()
+            return res.data or []
+        except Exception as e:
+            logger.warning(f"Supabase list_calendar_events failed: {e}")
+            return []
+
+    def create_calendar_event(self, event: CalendarEventCreate) -> Optional[dict[str, Any]]:
+        if not self.supabase:
+            return None
+        resolved_user = event.user_id if (event.user_id and event.user_id != "default") else self._resolve_user_id()
+        if not resolved_user:
+            logger.warning("Cannot create calendar event: no valid user_id resolved.")
+            return None
+        try:
+            row = {
+                "user_id": resolved_user,
+                "meeting_id": event.meeting_id,
+                "title": event.title,
+                "description": event.description,
+                "start_time": event.start_time,
+                "end_time": event.end_time,
+                "event_type": event.event_type.value,
+            }
+            res = self.supabase.table("calendar_events").insert(row).execute()
+            return res.data[0] if res.data else None
+        except Exception as e:
+            logger.warning(f"Supabase create_calendar_event failed: {e}")
+            return None
+
+    def delete_calendar_event(self, event_id: str) -> bool:
+        if not self.supabase:
+            return False
+        try:
+            res = self.supabase.table("calendar_events").delete().eq("id", event_id).execute()
+            return bool(res.data)
+        except Exception as e:
+            logger.warning(f"Supabase delete_calendar_event failed: {e}")
+            return False
 
 
 storage_service = StorageService()

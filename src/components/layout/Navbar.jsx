@@ -5,6 +5,7 @@ import {
   Mic,
   FolderOpen,
   FileText,
+  Calendar,
   Settings,
   Sparkles,
   Sun,
@@ -24,6 +25,7 @@ export default function Navbar() {
     { to: "/", label: "Live Studio", icon: Mic },
     { to: "/meetings", label: "Meetings", icon: FolderOpen },
     { to: "/documents", label: "Files & AI", icon: FileText },
+    { to: "/calendar", label: "Calendar", icon: Calendar },
     { to: "/settings", label: "Settings", icon: Settings },
   ];
 
@@ -81,7 +83,6 @@ export default function Navbar() {
 
           {/* Right Status & Theme Controls */}
           <div className="flex items-center gap-2">
-            {/* Active Recording Pill when browsing other pages */}
             {activeMeeting && (
               <Link
                 to="/"
@@ -96,7 +97,6 @@ export default function Navbar() {
               </Link>
             )}
 
-            {/* Backend Connection Indicator */}
             <span
               className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium lg:inline-flex ${
                 backendStatus === "online"
@@ -122,7 +122,6 @@ export default function Navbar() {
                 : "Connecting"}
             </span>
 
-            {/* Theme Toggle */}
             <button
               type="button"
               onClick={toggleTheme}
@@ -142,7 +141,7 @@ export default function Navbar() {
       {/* Mobile Bottom Tab Bar (320px - 767px) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-200/80 bg-white/90 px-1 py-1.5 backdrop-blur-xl dark:border-slate-800/90 dark:bg-slate-950/90 md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-6 border-t border-slate-200/80 bg-white/90 px-1 py-1.5 backdrop-blur-xl dark:border-slate-800/90 dark:bg-slate-950/90 md:hidden"
       >
         {navItems.map(({ to, label, icon: Icon }) => {
           const active = isActive(to);

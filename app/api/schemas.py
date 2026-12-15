@@ -128,6 +128,34 @@ class DocumentSummary(BaseModel):
     bullet_points: List[str]
 
 
+class CalendarEventType(str, Enum):
+    MEETING = "meeting"
+    ACTION_ITEM = "action_item"
+    REMINDER = "reminder"
+
+
+class CalendarEventCreate(BaseModel):
+    user_id: str = "default"
+    meeting_id: Optional[str] = None
+    title: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    start_time: str  # ISO 8601 format e.g. "2026-12-16T10:00:00Z"
+    end_time: Optional[str] = None
+    event_type: CalendarEventType = CalendarEventType.MEETING
+
+
+class CalendarEventRecord(BaseModel):
+    id: str
+    user_id: str
+    meeting_id: Optional[str] = None
+    title: str
+    description: Optional[str] = None
+    start_time: str
+    end_time: Optional[str] = None
+    event_type: CalendarEventType = CalendarEventType.MEETING
+    created_at: str
+
+
 class UploadedDocumentRecord(BaseModel):
     id: str
     filename: str
