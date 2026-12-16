@@ -18,11 +18,13 @@ function getSupportedMimeType() {
 export function useLiveRecorder({ meetingId, uploadChunkFn, finalizeMeetingFn }) {
   const [status, setStatus] = useState("Ready"); // "Ready" | "Recording" | "Paused" | "Processing" | "Completed" | "Failed"
   const [micStatus, setMicStatus] = useState("idle"); // "idle" | "active" | "paused" | "denied" | "error"
+  const [captureMode, setCaptureMode] = useState("mic"); // "mic" | "meet"
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [pendingUploads, setPendingUploads] = useState(0);
 
   // Hardware & queue refs (never trigger re-renders directly)
-  const streamRef = useRef(null);
+  const streamsRef = useRef([]);
+  const audioCtxRef = useRef(null);
   const recorderRef = useRef(null);
   const timerRef = useRef(null);
   const chunkIndexRef = useRef(0);
@@ -52,9 +54,15 @@ export function useLiveRecorder({ meetingId, uploadChunkFn, finalizeMeetingFn })
         // Ignore if already stopped
       }
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+    if (streamsRef.current.length > 0) {
+      streamsRef.current.forEach((stream) => {
+        stream.getTracks().forEach((track) => track.stop());
+      });
+      streamsRef.current = [];
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
     }
   }, [clearTimer]);
 
@@ -85,82 +93,161 @@ export function useLiveRecorder({ meetingId, uploadChunkFn, finalizeMeetingFn })
     [meetingId, uploadChunkFn]
   );
 
-  const onStart = useCallback(async () => {
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setMicStatus("error");
-        setStatus("Failed");
-        alert("Microphone access requires HTTPS or localhost.");
-        return;
-      }
+  const onStop = useCallback(() => {
+    isStoppingRef.current = true;
+    clearTimer();
 
-      stopHardware();
-      isStoppingRef.current = false;
-      chunkIndexRef.current = 0;
-      uploadPromisesRef.current = [];
-      setElapsedSeconds(0);
-      setPendingUploads(0);
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      streamRef.current = stream;
-      setMicStatus("active");
-
-      const mimeType = getSupportedMimeType();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-
-      recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
-          const currentIndex = chunkIndexRef.current++;
-          handleChunkUpload(event.data, currentIndex);
-        }
-      };
-
-      recorder.onerror = () => {
-        setMicStatus("error");
-        setStatus("Failed");
-        stopHardware();
-      };
-
-      recorder.onstop = async () => {
-        if (!isStoppingRef.current) return;
-
-        setStatus("Processing");
-        setMicStatus("idle");
-
-        // Minimum 500ms floor prevents fast-finish screen flicker
-        const minUiDelay = new Promise((r) => setTimeout(r, 500));
-
-        try {
-          await Promise.all([Promise.allSettled(uploadPromisesRef.current), minUiDelay]);
-          if (finalizeMeetingFn) {
-            await finalizeMeetingFn(meetingId);
-          }
-          setStatus("Completed");
-        } catch (err) {
-          console.error("Finalization error:", err);
-          setStatus("Failed");
-        }
-      };
-
-      recorderRef.current = recorder;
-      // Emit audio chunks every 5 seconds for live transcription & smooth syncing
-      recorder.start(5000);
-      setStatus("Recording");
-      startTimer();
-    } catch (err) {
-      console.error("Microphone start error:", err);
-      setMicStatus(err.name === "NotAllowedError" ? "denied" : "error");
-      setStatus("Failed");
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop(); // Triggers recorder.onstop -> Processing -> Completed
     }
-  }, [meetingId, finalizeMeetingFn, handleChunkUpload, startTimer, stopHardware]);
+    if (streamsRef.current.length > 0) {
+      streamsRef.current.forEach((stream) => {
+        stream.getTracks().forEach((track) => track.stop());
+      });
+      streamsRef.current = [];
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+  }, [clearTimer]);
+
+  const onStart = useCallback(
+    async (requestedMode) => {
+      const activeMode = requestedMode || captureMode;
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setMicStatus("error");
+          setStatus("Failed");
+          alert("Audio capture requires HTTPS or localhost.");
+          return;
+        }
+
+        stopHardware();
+        isStoppingRef.current = false;
+        chunkIndexRef.current = 0;
+        uploadPromisesRef.current = [];
+        setElapsedSeconds(0);
+        setPendingUploads(0);
+
+        let recordingStream;
+
+        if (activeMode === "meet") {
+          // 1. Capture Google Meet Tab Audio
+          const displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true, // Browser requires video: true to allow tab audio capture
+            audio: true,
+          });
+
+          if (displayStream.getAudioTracks().length === 0) {
+            displayStream.getTracks().forEach((t) => t.stop());
+            alert('Browser popup-la "Also share tab audio" toggle-ai kandippa ON pannunga!');
+            setStatus("Ready");
+            return;
+          }
+
+          // 2. Capture User Microphone Audio
+          const micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+
+          // 3. Mix Tab Audio + Mic Audio into a single stream
+          const audioCtx = new AudioContext();
+          const destination = audioCtx.createMediaStreamDestination();
+
+          audioCtx.createMediaStreamSource(displayStream).connect(destination);
+          audioCtx.createMediaStreamSource(micStream).connect(destination);
+
+          streamsRef.current = [displayStream, micStream];
+          audioCtxRef.current = audioCtx;
+          recordingStream = destination.stream;
+
+          // Auto-stop if user clicks Chrome's floating "Stop sharing" button
+          const videoTrack = displayStream.getVideoTracks()[0];
+          if (videoTrack) {
+            videoTrack.onended = () => {
+              if (!isStoppingRef.current) onStop();
+            };
+          }
+        } else {
+          // Mic Only Mode
+          const micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          streamsRef.current = [micStream];
+          recordingStream = micStream;
+        }
+
+        setMicStatus("active");
+
+        const mimeType = getSupportedMimeType();
+        const recorder = mimeType
+          ? new MediaRecorder(recordingStream, { mimeType })
+          : new MediaRecorder(recordingStream);
+
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            const currentIndex = chunkIndexRef.current++;
+            handleChunkUpload(event.data, currentIndex);
+          }
+        };
+
+        recorder.onerror = () => {
+          setMicStatus("error");
+          setStatus("Failed");
+          stopHardware();
+        };
+
+        recorder.onstop = async () => {
+          if (!isStoppingRef.current) return;
+
+          setStatus("Processing");
+          setMicStatus("idle");
+
+          const minUiDelay = new Promise((r) => setTimeout(r, 500));
+
+          try {
+            await Promise.all([Promise.allSettled(uploadPromisesRef.current), minUiDelay]);
+            if (finalizeMeetingFn) {
+              await finalizeMeetingFn(meetingId);
+            }
+            setStatus("Completed");
+          } catch (err) {
+            console.error("Finalization error:", err);
+            setStatus("Failed");
+          }
+        };
+
+        recorderRef.current = recorder;
+        // Emit audio chunks every 5 seconds for live transcription & smooth syncing
+        recorder.start(5000);
+        setStatus("Recording");
+        startTimer();
+      } catch (err) {
+        console.error("Recording start error:", err);
+        stopHardware();
+        setMicStatus(err.name === "NotAllowedError" ? "denied" : "error");
+        setStatus("Failed");
+      }
+    },
+    [
+      captureMode,
+      meetingId,
+      finalizeMeetingFn,
+      handleChunkUpload,
+      onStop,
+      startTimer,
+      stopHardware,
+    ]
+  );
 
   const onPause = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state === "recording") {
@@ -180,19 +267,6 @@ export function useLiveRecorder({ meetingId, uploadChunkFn, finalizeMeetingFn })
     }
   }, [startTimer]);
 
-  const onStop = useCallback(() => {
-    isStoppingRef.current = true;
-    clearTimer();
-
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      recorderRef.current.stop(); // Triggers recorder.onstop -> Processing -> Completed
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-  }, [clearTimer]);
-
   const onRestart = useCallback(async () => {
     isStoppingRef.current = false;
     stopHardware();
@@ -205,6 +279,8 @@ export function useLiveRecorder({ meetingId, uploadChunkFn, finalizeMeetingFn })
   return {
     status,
     micStatus,
+    captureMode,
+    setCaptureMode,
     elapsedSeconds,
     pendingUploads,
     onStart,

@@ -56,12 +56,22 @@ export function MeetingProvider({ children }) {
     }
   );
 
-  const [activeMeeting, setActiveMeeting] = useState(savedSession?.activeMeeting || null);
-  const [liveTranscript, setLiveTranscript] = useState(savedSession?.liveTranscript || []);
-  const [liveSpeakers, setLiveSpeakers] = useState(savedSession?.liveSpeakers || []);
-  const [liveBookmarks, setLiveBookmarks] = useState(savedSession?.liveBookmarks || []);
+  const [activeMeeting, setActiveMeeting] = useState(
+    savedSession?.activeMeeting || null
+  );
+  const [liveTranscript, setLiveTranscript] = useState(
+    savedSession?.liveTranscript || []
+  );
+  const [liveSpeakers, setLiveSpeakers] = useState(
+    savedSession?.liveSpeakers || []
+  );
+  const [liveBookmarks, setLiveBookmarks] = useState(
+    savedSession?.liveBookmarks || []
+  );
   const [liveChunks, setLiveChunks] = useState(savedSession?.liveChunks || []);
-  const [statusText, setStatusText] = useState(savedSession?.statusText || "Ready");
+  const [statusText, setStatusText] = useState(
+    savedSession?.statusText || "Ready"
+  );
   const [recordingError, setRecordingError] = useState("");
   const [isCreatingSession, setIsCreatingSession] = useState(false);
   const [isFinalizingSession, setIsFinalizingSession] = useState(false);
@@ -95,7 +105,10 @@ export function MeetingProvider({ children }) {
   const updatePreferences = useCallback((patch) => {
     setPreferences((prev) => {
       const next = { ...prev, ...patch };
-      if (patch.defaultLanguage !== undefined || patch.defaultNoiseReduction !== undefined) {
+      if (
+        patch.defaultLanguage !== undefined ||
+        patch.defaultNoiseReduction !== undefined
+      ) {
         setStudioForm((form) => ({
           ...form,
           language: patch.defaultLanguage ?? form.language,
@@ -105,46 +118,6 @@ export function MeetingProvider({ children }) {
       return next;
     });
   }, []);
-
-  // Persist session metadata only when structural state changes
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      try {
-        const snapshot = {
-          studioForm,
-          activeMeeting: activeMeeting
-            ? {
-                id: activeMeeting.id,
-                title: activeMeeting.title,
-                status: activeMeeting.status,
-                language: activeMeeting.language,
-                enable_noise_reduction: activeMeeting.enable_noise_reduction,
-                created_at: activeMeeting.created_at,
-              }
-            : null,
-          liveTranscript,
-          liveSpeakers,
-          liveBookmarks,
-          liveChunks,
-          statusText,
-          elapsedSeconds: latestElapsedRef.current,
-        };
-        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
-      } catch {
-        // Ignore sessionStorage errors
-      }
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [
-    studioForm,
-    activeMeeting,
-    liveTranscript,
-    liveSpeakers,
-    liveBookmarks,
-    liveChunks,
-    statusText,
-  ]);
 
   // Restore active meeting state from backend after browser refresh
   useEffect(() => {
@@ -208,7 +181,10 @@ export function MeetingProvider({ children }) {
     }
   }, []);
 
-  const { connected: wsConnected } = useMeetingSocket(activeMeeting?.id, handleWsEvent);
+  const { connected: wsConnected } = useMeetingSocket(
+    activeMeeting?.id,
+    handleWsEvent
+  );
 
   const handleChunkUploaded = useCallback((chunkIndex) => {
     setLiveChunks((prev) => {
@@ -220,7 +196,11 @@ export function MeetingProvider({ children }) {
       }
       return [
         ...prev,
-        { chunk_index: chunkIndex, start_offset: chunkIndex * 5, status: "completed" },
+        {
+          chunk_index: chunkIndex,
+          start_offset: chunkIndex * 5,
+          status: "completed",
+        },
       ];
     });
   }, []);
@@ -238,9 +218,53 @@ export function MeetingProvider({ children }) {
     onError: setRecordingError,
   });
 
-  // Keep stable refs to recorder methods so callbacks never recreate on 1s ticks
+  // Keep stable refs to recorder methods so callbacks never recreate on ticks
   const recorderActionsRef = useRef(recorder);
   recorderActionsRef.current = recorder;
+
+  // Persist session metadata ONLY when paused/idle (avoids main-thread lag during live capture)
+  useEffect(() => {
+    if (recorder.isRecording && !recorder.isPaused) return;
+
+    const timer = setTimeout(() => {
+      try {
+        const snapshot = {
+          studioForm,
+          activeMeeting: activeMeeting
+            ? {
+                id: activeMeeting.id,
+                title: activeMeeting.title,
+                status: activeMeeting.status,
+                language: activeMeeting.language,
+                enable_noise_reduction: activeMeeting.enable_noise_reduction,
+                created_at: activeMeeting.created_at,
+              }
+            : null,
+          liveTranscript,
+          liveSpeakers,
+          liveBookmarks,
+          liveChunks,
+          statusText,
+          elapsedSeconds: latestElapsedRef.current,
+        };
+        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // Ignore sessionStorage errors
+      }
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [
+    recorder.isRecording,
+    recorder.isPaused,
+    studioForm,
+    activeMeeting,
+    liveTranscript,
+    liveSpeakers,
+    liveBookmarks,
+    liveChunks,
+    statusText,
+  ]);
 
   const createAndStartSession = useCallback(async () => {
     setRecordingError("");
@@ -283,7 +307,10 @@ export function MeetingProvider({ children }) {
     try {
       const finalized = await recorderActionsRef.current.stopRecording();
       if (finalized) {
-        setMeetingDetailsCache((prev) => ({ ...prev, [finalized.id]: finalized }));
+        setMeetingDetailsCache((prev) => ({
+          ...prev,
+          [finalized.id]: finalized,
+        }));
         setMeetingsLoaded(false);
         setActiveMeeting(null);
         setLiveTranscript([]);
@@ -305,7 +332,24 @@ export function MeetingProvider({ children }) {
     }
   }, [activeMeeting]);
 
-  const discardActiveSession = useCallback(() => {
+  const discardActiveSession = useCallback(async () => {
+    const meetingIdToDiscard = activeMeeting?.id;
+
+    // 1. Stop microphone & MediaRecorder immediately without finalizing
+    try {
+      if (typeof recorderActionsRef.current.cancelRecording === "function") {
+        recorderActionsRef.current.cancelRecording();
+      } else if (
+        recorderActionsRef.current.isRecording &&
+        typeof recorderActionsRef.current.stopRecording === "function"
+      ) {
+        await recorderActionsRef.current.stopRecording({ skipFinalize: true });
+      }
+    } catch {
+      // Ignore recorder teardown warnings
+    }
+
+    // 2. Clear frontend live session state immediately
     setActiveMeeting(null);
     setLiveTranscript([]);
     setLiveSpeakers([]);
@@ -315,8 +359,26 @@ export function MeetingProvider({ children }) {
     recorderActionsRef.current.resetTimer();
     setStatusText("Ready");
     setRecordingError("");
+    setStudioForm((prev) => ({ ...prev, title: "" }));
     sessionStorage.removeItem(SESSION_STORAGE_KEY);
-  }, []);
+
+    // 3. Delete the discarded session from backend/Supabase so it doesn't clutter saved meetings
+    if (meetingIdToDiscard) {
+      setMeetingsList((prev) =>
+        prev.filter((m) => m.id !== meetingIdToDiscard)
+      );
+      setMeetingDetailsCache((prev) => {
+        const next = { ...prev };
+        delete next[meetingIdToDiscard];
+        return next;
+      });
+      try {
+        await meetingApi.deleteMeeting(meetingIdToDiscard);
+      } catch {
+        // Ignore if already deleted or not yet persisted
+      }
+    }
+  }, [activeMeeting]);
 
   const addLiveBookmark = useCallback(
     async ({ timestamp, label, note = "", segmentType = "bookmark" }) => {
@@ -330,7 +392,9 @@ export function MeetingProvider({ children }) {
         });
         if (res?.bookmark) {
           setLiveBookmarks((prev) =>
-            prev.some((b) => b.id === res.bookmark.id) ? prev : [...prev, res.bookmark]
+            prev.some((b) => b.id === res.bookmark.id)
+              ? prev
+              : [...prev, res.bookmark]
           );
         }
       } catch (err) {
@@ -431,17 +495,26 @@ export function MeetingProvider({ children }) {
 
       setSummarizingIds((prev) => ({ ...prev, [meetingId]: true }));
       try {
-        const res = await meetingApi.summarizeMeeting(meetingId, forceRegenerate);
+        const res = await meetingApi.summarizeMeeting(
+          meetingId,
+          forceRegenerate
+        );
         setMeetingDetailsCache((prev) => {
           const current = prev[meetingId] || { id: meetingId };
           return {
             ...prev,
-            [meetingId]: { ...current, summary: res.summary, status: "Completed" },
+            [meetingId]: {
+              ...current,
+              summary: res.summary,
+              status: "Completed",
+            },
           };
         });
         setMeetingsList((prev) =>
           prev.map((m) =>
-            m.id === meetingId ? { ...m, summary: res.summary, status: "Completed" } : m
+            m.id === meetingId
+              ? { ...m, summary: res.summary, status: "Completed" }
+              : m
           )
         );
         return res;
@@ -458,7 +531,11 @@ export function MeetingProvider({ children }) {
 
   const renameMeetingSpeaker = useCallback(
     async (meetingId, oldName, newName) => {
-      const updated = await meetingApi.renameSpeaker(meetingId, oldName, newName);
+      const updated = await meetingApi.renameSpeaker(
+        meetingId,
+        oldName,
+        newName
+      );
       if (activeMeeting?.id === meetingId) {
         setLiveSpeakers(updated.detected_speakers || []);
         setLiveTranscript(updated.transcript || []);
@@ -472,7 +549,11 @@ export function MeetingProvider({ children }) {
       setMeetingsList((prev) =>
         prev.map((m) =>
           m.id === meetingId
-            ? { ...m, detected_speakers: updated.detected_speakers || m.detected_speakers }
+            ? {
+                ...m,
+                detected_speakers:
+                  updated.detected_speakers || m.detected_speakers,
+              }
             : m
         )
       );
@@ -483,7 +564,11 @@ export function MeetingProvider({ children }) {
 
   const editMeetingSegment = useCallback(
     async (meetingId, segmentId, patch) => {
-      const updated = await meetingApi.editSegment(meetingId, segmentId, patch);
+      const updated = await meetingApi.editSegment(
+        meetingId,
+        segmentId,
+        patch
+      );
       if (activeMeeting?.id === meetingId) {
         setLiveSpeakers(updated.detected_speakers || []);
         setLiveTranscript(updated.transcript || []);
@@ -503,7 +588,10 @@ export function MeetingProvider({ children }) {
 
   const trimMeetingTranscript = useCallback(
     async (meetingId, segmentIdsToRemove) => {
-      const updated = await meetingApi.trimTranscript(meetingId, segmentIdsToRemove);
+      const updated = await meetingApi.trimTranscript(
+        meetingId,
+        segmentIdsToRemove
+      );
       if (activeMeeting?.id === meetingId) {
         setLiveTranscript(updated.transcript || []);
       }
@@ -599,7 +687,9 @@ export function MeetingProvider({ children }) {
     ]
   );
 
-  return <MeetingContext.Provider value={value}>{children}</MeetingContext.Provider>;
+  return (
+    <MeetingContext.Provider value={value}>{children}</MeetingContext.Provider>
+  );
 }
 
 export function useMeetingContext() {

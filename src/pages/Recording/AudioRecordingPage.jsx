@@ -5,12 +5,12 @@ import {
   Pause,
   Play,
   Square,
+  X,
   Bookmark,
   Wifi,
   WifiOff,
   Sliders,
   AlertCircle,
-  RotateCcw,
   Upload,
   FileAudio,
   FileVideo,
@@ -18,7 +18,6 @@ import {
   Sparkles,
   Radio,
   Volume2,
-  Check,
 } from "lucide-react";
 import { useMeetingContext } from "../../context/MeetingContext";
 import { meetingApi } from "../../services/api";
@@ -44,9 +43,10 @@ const LANGUAGE_OPTIONS = [
   { id: "ta", label: "Tamil", badge: "TA" },
 ];
 
+// 25-bar symmetric center-weighted acoustic spectrum
 const EQUALIZER_WEIGHTS = [
-  0.35, 0.65, 0.9, 0.5, 1.0, 0.75, 0.45, 0.85, 0.95, 0.6, 0.4, 0.8, 0.7, 0.55,
-  0.35,
+  0.22, 0.32, 0.45, 0.38, 0.62, 0.78, 0.54, 0.86, 0.72, 0.94, 0.82, 0.98,
+  1.0, 0.98, 0.82, 0.94, 0.72, 0.86, 0.54, 0.78, 0.62, 0.38, 0.45, 0.32, 0.22,
 ];
 
 export default function AudioRecordingPage() {
@@ -80,6 +80,7 @@ export default function AudioRecordingPage() {
   const [studioMode, setStudioMode] = useState("live"); // "live" | "upload"
   const [bookmarkLabel, setBookmarkLabel] = useState("");
   const [selectedSegmentIds, setSelectedSegmentIds] = useState([]);
+  const [isCancellingSession, setIsCancellingSession] = useState(false);
 
   const fileInputRef = useRef(null);
   const uploadBarRef = useRef(null);
@@ -151,6 +152,25 @@ export default function AudioRecordingPage() {
     const finalized = await stopAndFinalizeSession();
     if (finalized) {
       navigate(`/meetings/${finalized.id}`);
+    }
+  };
+
+  const handleCancelRecording = async () => {
+    if (isCancellingSession || isFinalizingSession) return;
+    const confirmed = window.confirm(
+      "Cancel this recording? Captured audio and live transcript will be discarded."
+    );
+    if (!confirmed) return;
+
+    setIsCancellingSession(true);
+    try {
+      await discardActiveSession();
+      setSelectedSegmentIds([]);
+      setBookmarkLabel("");
+    } catch (err) {
+      setRecordingError(err.message || "Failed to cancel recording.");
+    } finally {
+      setIsCancellingSession(false);
     }
   };
 
@@ -270,6 +290,9 @@ export default function AudioRecordingPage() {
 
   const isProcessingUpload = processingMeeting?.status === "Processing";
   const isActivelyCapturing = recorder.isRecording && !recorder.isPaused;
+  const dynamicScale = isActivelyCapturing
+    ? 1 + Math.min(0.28, (recorder.audioLevel / 100) * 0.28)
+    : 1;
 
   return (
     <div className="flex w-full flex-1 flex-col lg:h-[calc(100vh-48px)]">
@@ -293,22 +316,24 @@ export default function AudioRecordingPage() {
       <div className="grid flex-1 grid-cols-1 gap-5 lg:min-h-0 lg:grid-cols-12 lg:gap-6">
         {/* LEFT: Studio Hardware Console */}
         <div className="flex flex-col gap-4 lg:col-span-5 xl:col-span-5 lg:h-full lg:overflow-y-auto">
-          <div className="liquid-glass relative flex flex-1 flex-col justify-between overflow-hidden rounded-3xl p-4 sm:p-5">
+          <div className="liquid-glass relative flex flex-1 flex-col justify-between overflow-hidden rounded-3xl border border-indigo-500/20 bg-[#12121C]/90 p-4 sm:p-5">
             {/* Subtle Ambient Top Glow */}
-            <div className="pointer-events-none absolute -top-20 left-1/2 h-36 w-64 -translate-x-1/2 rounded-full bg-toxic-300/15 blur-3xl" />
+            <div className="pointer-events-none absolute -top-20 left-1/2 h-36 w-64 -translate-x-1/2 rounded-full bg-indigo-500/20 blur-3xl" />
 
             <div className="relative z-10 space-y-3.5">
               {/* Console Header Strip */}
-              <div className="flex items-center justify-between gap-2 border-b border-lavender-500/15 pb-3">
+              <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
                 <div className="flex items-center gap-2">
                   <span
                     className={`h-2 w-2 rounded-full ${
                       isActivelyCapturing
                         ? "bg-rose-500 animate-ping"
-                        : "bg-toxic-300 shadow-[0_0_8px_#C5E66B]"
+                        : recorder.isPaused
+                        ? "bg-amber-400"
+                        : "bg-emerald-400 shadow-[0_0_8px_#34d399]"
                     }`}
                   />
-                  <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-toxic-300">
+                  <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-indigo-300">
                     Capture Console
                   </span>
                 </div>
@@ -317,7 +342,7 @@ export default function AudioRecordingPage() {
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                       wsConnected
-                        ? "border border-toxic-500/40 bg-toxic-950/90 text-toxic-300"
+                        ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                         : "border border-amber-500/30 bg-amber-500/15 text-amber-300"
                     }`}
                   >
@@ -329,7 +354,7 @@ export default function AudioRecordingPage() {
                     {wsConnected ? "LIVE STREAM" : "SYNCING"}
                   </span>
                 ) : (
-                  <span className="rounded-full border border-lavender-500/20 bg-midnight-950/70 px-2.5 py-0.5 font-mono text-[10px] font-medium text-lavender-300">
+                  <span className="rounded-full border border-indigo-500/25 bg-slate-950/80 px-2.5 py-0.5 font-mono text-[10px] font-medium text-indigo-300">
                     48kHz • AI DIARIZATION
                   </span>
                 )}
@@ -337,15 +362,15 @@ export default function AudioRecordingPage() {
 
               {/* Segmented Mode Pill Switcher */}
               {!activeMeeting && (
-                <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-lavender-500/20 bg-midnight-950/80 p-1">
+                <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/10 bg-slate-950/80 p-1">
                   <button
                     type="button"
                     disabled={isUploadingMedia || isProcessingUpload}
                     onClick={() => setStudioMode("live")}
                     className={`flex min-h-[36px] items-center justify-center gap-2 rounded-xl text-xs font-bold transition-all ${
                       studioMode === "live"
-                        ? "bg-lavender-500 text-midnight-950 shadow-md shadow-lavender-500/25"
-                        : "text-lavender-200/70 hover:text-lavender-50"
+                        ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/25"
+                        : "text-slate-400 hover:text-white"
                     }`}
                   >
                     <Mic className="h-3.5 w-3.5" />
@@ -357,8 +382,8 @@ export default function AudioRecordingPage() {
                     onClick={() => setStudioMode("upload")}
                     className={`flex min-h-[36px] items-center justify-center gap-2 rounded-xl text-xs font-bold transition-all ${
                       studioMode === "upload"
-                        ? "bg-lavender-500 text-midnight-950 shadow-md shadow-lavender-500/25"
-                        : "text-lavender-200/70 hover:text-lavender-50"
+                        ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/25"
+                        : "text-slate-400 hover:text-white"
                     }`}
                   >
                     <Upload className="h-3.5 w-3.5" />
@@ -367,24 +392,71 @@ export default function AudioRecordingPage() {
                 </div>
               )}
 
-              {/* COMPACT HERO ACOUSTIC STAGE */}
+              {/* HERO ACOUSTIC STAGE & LIVE WAVEFORM VISUALIZER */}
               {(activeMeeting || studioMode === "live") && (
-                <div className="relative flex flex-col items-center justify-center rounded-2xl border border-lavender-500/15 bg-gradient-to-b from-midnight-950/90 to-midnight-900/70 px-4 py-4 text-center">
-                  {/* Pulsing Mic Orb */}
-                  <div className="relative flex items-center justify-center">
-                    <div
-                      className={`absolute h-16 w-16 rounded-full blur-xl transition-all duration-300 ${
+                <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-slate-950/95 via-slate-900/80 to-slate-950/90 px-4 py-4 text-center">
+                  {/* Top Input Level Badge */}
+                  <div className="mb-2 flex items-center justify-between text-[10px] font-mono">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${
                         isActivelyCapturing
-                          ? "bg-toxic-300/35 scale-125"
-                          : "bg-lavender-500/20"
+                          ? "bg-rose-500/15 text-rose-300"
+                          : recorder.isPaused
+                          ? "bg-amber-500/15 text-amber-300"
+                          : "bg-white/5 text-slate-400"
                       }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isActivelyCapturing
+                            ? "bg-rose-400 animate-ping"
+                            : recorder.isPaused
+                            ? "bg-amber-400"
+                            : "bg-slate-500"
+                        }`}
+                      />
+                      {isActivelyCapturing
+                        ? "REC"
+                        : recorder.isPaused
+                        ? "PAUSED"
+                        : "STANDBY"}
+                    </span>
+
+                    <span className="text-slate-400">
+                      GAIN:{" "}
+                      <strong className="text-indigo-300">
+                        {isActivelyCapturing ? `${recorder.audioLevel}%` : "0%"}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {/* Dynamic Audio-Reactive Mic Orb */}
+                  <div className="relative my-1 flex items-center justify-center">
+                    <div
+                      className={`absolute h-16 w-16 rounded-full blur-xl transition-transform duration-150 ${
+                        isActivelyCapturing
+                          ? "bg-rose-500/40"
+                          : recorder.isPaused
+                          ? "bg-amber-500/20"
+                          : "bg-indigo-500/20"
+                      }`}
+                      style={{ transform: `scale(${dynamicScale})` }}
                     />
                     <div
-                      className={`relative flex h-12 w-12 items-center justify-center rounded-2xl border transition-all duration-300 ${
+                      className={`relative flex h-12 w-12 items-center justify-center rounded-2xl border transition-all duration-150 ${
                         isActivelyCapturing
-                          ? "border-toxic-300 bg-toxic-950 text-toxic-300 shadow-[0_0_25px_rgba(197,230,107,0.35)]"
-                          : "border-lavender-400/35 bg-midnight-800/90 text-lavender-300"
+                          ? "border-rose-400 bg-rose-950/90 text-rose-300 shadow-[0_0_25px_rgba(244,63,94,0.4)]"
+                          : recorder.isPaused
+                          ? "border-amber-400/50 bg-amber-950/40 text-amber-300"
+                          : "border-indigo-400/35 bg-slate-900 text-indigo-300"
                       }`}
+                      style={{
+                        transform: `scale(${
+                          isActivelyCapturing
+                            ? 1 + (recorder.audioLevel / 100) * 0.08
+                            : 1
+                        })`,
+                      }}
                     >
                       {isActivelyCapturing ? (
                         <Radio className="h-5 w-5 animate-pulse" />
@@ -395,33 +467,39 @@ export default function AudioRecordingPage() {
                   </div>
 
                   {/* Digital Studio Timer */}
-                  <div className="mt-2.5 font-mono text-2xl font-extrabold tabular-nums tracking-wider text-lavender-50 sm:text-3xl">
+                  <div className="mt-2 font-mono text-2xl font-extrabold tabular-nums tracking-wider text-white sm:text-3xl">
                     {activeMeeting
                       ? formatDuration(recorder.elapsedSeconds)
                       : "00:00"}
                   </div>
 
-                  {/* 15-Bar Animated Audio Equalizer */}
-                  <div className="mt-2.5 flex h-5 items-center justify-center gap-1">
+                  {/* 25-Bar Symmetric Live Acoustic Waveform */}
+                  <div className="mt-3 flex h-9 items-center justify-center gap-[3px] px-2">
                     {EQUALIZER_WEIGHTS.map((weight, idx) => {
-                      const level = isActivelyCapturing
-                        ? Math.max(18, recorder.audioLevel * weight)
-                        : 18;
+                      const rawHeight = isActivelyCapturing
+                        ? Math.max(14, recorder.audioLevel * weight * 1.15)
+                        : recorder.isPaused
+                        ? 16
+                        : 14;
+                      const clampedHeight = Math.min(100, rawHeight);
+
                       return (
                         <span
                           key={idx}
-                          className={`w-1.5 rounded-full transition-all duration-150 ${
+                          className={`w-1 rounded-full transition-all duration-150 ${
                             isActivelyCapturing
-                              ? "bg-gradient-to-t from-lavender-500 via-toxic-500 to-toxic-300"
-                              : "bg-lavender-500/25"
+                              ? "bg-gradient-to-t from-indigo-500 via-purple-400 to-rose-400 shadow-[0_0_6px_rgba(129,140,248,0.45)]"
+                              : recorder.isPaused
+                              ? "bg-amber-400/40"
+                              : "bg-indigo-500/25"
                           }`}
-                          style={{ height: `${Math.min(100, level)}%` }}
+                          style={{ height: `${clampedHeight}%` }}
                         />
                       );
                     })}
                   </div>
 
-                  <p className="mt-2 text-[11px] font-medium text-lavender-200/65">
+                  <p className="mt-2.5 text-[11px] font-medium text-slate-400">
                     {activeMeeting
                       ? `${statusText}${
                           recorder.uploadingCount > 0
@@ -462,10 +540,10 @@ export default function AudioRecordingPage() {
                     }}
                     className={`group cursor-pointer rounded-2xl border-2 border-dashed p-4 text-center transition-all ${
                       isDragging
-                        ? "border-toxic-300 bg-toxic-300/10"
+                        ? "border-indigo-400 bg-indigo-500/10"
                         : selectedFile
-                        ? "border-lavender-400/50 bg-midnight-950/80"
-                        : "border-lavender-500/25 bg-midnight-950/60 hover:border-toxic-300/60 hover:bg-midnight-950/90"
+                        ? "border-indigo-400/50 bg-slate-950/80"
+                        : "border-white/15 bg-slate-950/60 hover:border-indigo-400/60 hover:bg-slate-950/90"
                     }`}
                   >
                     <input
@@ -477,34 +555,34 @@ export default function AudioRecordingPage() {
                     />
                     {selectedFile ? (
                       <div className="flex flex-col items-center gap-1.5">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-toxic-950 border border-toxic-500/40 text-toxic-300">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-indigo-500/40 bg-indigo-950 text-indigo-300">
                           {isVideoFile ? (
                             <FileVideo className="h-5 w-5" />
                           ) : (
                             <FileAudio className="h-5 w-5" />
                           )}
                         </div>
-                        <p className="max-w-full truncate text-xs font-bold text-lavender-50">
+                        <p className="max-w-full truncate text-xs font-bold text-white">
                           {selectedFile.name}
                         </p>
-                        <span className="rounded-full bg-lavender-500/15 px-2.5 py-0.5 text-[10px] font-medium text-lavender-300">
+                        <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[10px] font-medium text-indigo-300">
                           {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB •
                           Tap to replace
                         </span>
                       </div>
                     ) : (
                       <div className="flex flex-col items-center gap-1.5">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-lavender-500/15 text-lavender-300 transition group-hover:bg-toxic-300/20 group-hover:text-toxic-300">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300 transition group-hover:bg-indigo-500/25">
                           <Upload className="h-5 w-5" />
                         </div>
-                        <p className="text-xs font-bold text-lavender-50">
+                        <p className="text-xs font-bold text-white">
                           Drop recording here or browse files
                         </p>
                         <div className="flex flex-wrap justify-center gap-1 pt-0.5">
                           {["MP3", "WAV", "M4A", "MP4", "WEBM"].map((ext) => (
                             <span
                               key={ext}
-                              className="rounded-md bg-midnight-800 px-1.5 py-0.5 font-mono text-[10px] text-lavender-200/70"
+                              className="rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
                             >
                               {ext}
                             </span>
@@ -516,7 +594,7 @@ export default function AudioRecordingPage() {
 
                   {/* Session Title Input */}
                   <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-lavender-200/75">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Session Title
                     </label>
                     <input
@@ -530,13 +608,13 @@ export default function AudioRecordingPage() {
                           title: e.target.value,
                         }))
                       }
-                      className="mt-1 min-h-[38px] w-full rounded-xl border border-lavender-500/20 bg-midnight-950/90 px-3 py-2 text-xs text-lavender-50 placeholder-lavender-200/35 focus:border-toxic-300 focus:outline-none"
+                      className="mt-1 min-h-[38px] w-full rounded-xl border border-white/10 bg-slate-950/90 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
 
                   {/* Language Pill Selector */}
                   <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-lavender-200/75">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Spoken Language
                     </label>
                     <div className="mt-1 grid grid-cols-3 gap-2">
@@ -555,11 +633,11 @@ export default function AudioRecordingPage() {
                             }
                             className={`flex flex-col items-center justify-center rounded-xl border py-1.5 px-2 text-xs font-semibold transition ${
                               selected
-                                ? "border-lavender-400 bg-lavender-500/20 text-lavender-50 shadow-sm"
-                                : "border-lavender-500/15 bg-midnight-950/70 text-lavender-200/65 hover:border-lavender-500/35"
+                                ? "border-indigo-500 bg-indigo-500/20 text-white shadow-sm"
+                                : "border-white/10 bg-slate-950/70 text-slate-400 hover:border-white/25"
                             }`}
                           >
-                            <span className="text-[10px] font-mono text-toxic-300">
+                            <span className="font-mono text-[10px] text-indigo-400">
                               {lang.badge}
                             </span>
                             <span className="truncate">{lang.label}</span>
@@ -579,63 +657,80 @@ export default function AudioRecordingPage() {
                         noiseReduction: !prev.noiseReduction,
                       }))
                     }
-                    className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
+                    className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
                       studioForm.noiseReduction
-                        ? "border-toxic-500/40 bg-toxic-950/60"
-                        : "border-lavender-500/15 bg-midnight-950/70"
+                        ? "border-indigo-500/50 bg-indigo-500/10"
+                        : "border-white/10 bg-slate-950/70 hover:border-white/20"
                     }`}
                   >
                     <div className="flex items-center gap-2.5">
                       <Volume2
                         className={`h-4 w-4 ${
                           studioForm.noiseReduction
-                            ? "text-toxic-300"
-                            : "text-lavender-200/50"
+                            ? "text-indigo-400"
+                            : "text-slate-500"
                         }`}
                       />
                       <div>
-                        <p className="text-xs font-semibold text-lavender-50">
+                        <p className="text-xs font-semibold text-white">
                           AI Studio Denoise
                         </p>
-                        <p className="text-[10px] text-lavender-200/60">
+                        <p className="text-[10px] text-slate-400">
                           Suppress background fan & room echo
                         </p>
                       </div>
                     </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
-                        studioForm.noiseReduction
-                          ? "bg-toxic-300 text-toxic-950"
-                          : "bg-midnight-800 text-lavender-200/60"
-                      }`}
-                    >
-                      {studioForm.noiseReduction ? "ON" : "OFF"}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`font-mono text-[10px] font-bold ${
+                          studioForm.noiseReduction
+                            ? "text-indigo-400"
+                            : "text-slate-500"
+                        }`}
+                      >
+                        {studioForm.noiseReduction ? "ON" : "OFF"}
+                      </span>
+                      <div
+                        className={`relative h-5 w-9 rounded-full transition-colors ${
+                          studioForm.noiseReduction
+                            ? "bg-indigo-600"
+                            : "bg-slate-700"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                            studioForm.noiseReduction
+                              ? "translate-x-4"
+                              : "translate-x-0"
+                          }`}
+                        />
+                      </div>
+                    </div>
                   </button>
 
                   {/* Upload / Processing Progress */}
                   {(isUploadingMedia || isProcessingUpload) && (
-                    <div className="space-y-1.5 rounded-xl border border-toxic-500/35 bg-toxic-950/70 p-3">
+                    <div className="space-y-1.5 rounded-xl border border-indigo-500/35 bg-indigo-950/50 p-3">
                       {isUploadingMedia ? (
                         <>
-                          <div className="flex justify-between text-xs font-semibold text-toxic-300">
+                          <div className="flex justify-between text-xs font-semibold text-indigo-300">
                             <span className="flex items-center gap-1.5">
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               Uploading media...
                             </span>
                             <span ref={uploadPctTextRef}>0%</span>
                           </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-midnight-950">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-950">
                             <div
                               ref={uploadBarRef}
-                              className="h-full bg-gradient-to-r from-lavender-500 to-toxic-300 transition-all duration-150"
+                              className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-150"
                               style={{ width: "0%" }}
                             />
                           </div>
                         </>
                       ) : (
                         <>
-                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-toxic-300">
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-indigo-300">
                             <span className="flex items-center gap-1.5">
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               {processingMeeting?.processing_stage ||
@@ -645,9 +740,9 @@ export default function AudioRecordingPage() {
                               {processingMeeting?.processing_progress || 15}%
                             </span>
                           </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-midnight-950">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-950">
                             <div
-                              className="h-full bg-gradient-to-r from-lavender-500 to-toxic-300 transition-all duration-500"
+                              className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-500"
                               style={{
                                 width: `${Math.max(
                                   10,
@@ -669,7 +764,7 @@ export default function AudioRecordingPage() {
                   className="space-y-3"
                 >
                   <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-lavender-200/75">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Session Title
                     </label>
                     <input
@@ -682,13 +777,13 @@ export default function AudioRecordingPage() {
                           title: e.target.value,
                         }))
                       }
-                      className="mt-1 min-h-[38px] w-full rounded-xl border border-lavender-500/20 bg-midnight-950/90 px-3 py-2 text-xs text-lavender-50 placeholder-lavender-200/35 focus:border-toxic-300 focus:outline-none"
+                      className="mt-1 min-h-[38px] w-full rounded-xl border border-white/10 bg-slate-950/90 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
 
                   {/* Language Pill Selector */}
                   <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-lavender-200/75">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Spoken Language
                     </label>
                     <div className="mt-1 grid grid-cols-3 gap-2">
@@ -706,11 +801,11 @@ export default function AudioRecordingPage() {
                             }
                             className={`flex flex-col items-center justify-center rounded-xl border py-1.5 px-2 text-xs font-semibold transition ${
                               selected
-                                ? "border-lavender-400 bg-lavender-500/20 text-lavender-50 shadow-sm"
-                                : "border-lavender-500/15 bg-midnight-950/70 text-lavender-200/65 hover:border-lavender-500/35"
+                                ? "border-indigo-500 bg-indigo-500/20 text-white shadow-sm"
+                                : "border-white/10 bg-slate-950/70 text-slate-400 hover:border-white/25"
                             }`}
                           >
-                            <span className="text-[10px] font-mono text-toxic-300">
+                            <span className="font-mono text-[10px] text-indigo-400">
                               {lang.badge}
                             </span>
                             <span className="truncate">{lang.label}</span>
@@ -729,78 +824,84 @@ export default function AudioRecordingPage() {
                         noiseReduction: !prev.noiseReduction,
                       }))
                     }
-                    className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
+                    className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
                       studioForm.noiseReduction
-                        ? "border-toxic-500/40 bg-toxic-950/60"
-                        : "border-lavender-500/15 bg-midnight-950/70"
+                        ? "border-indigo-500/50 bg-indigo-500/10"
+                        : "border-white/10 bg-slate-950/70 hover:border-white/20"
                     }`}
                   >
                     <div className="flex items-center gap-2.5">
                       <Sliders
                         className={`h-4 w-4 ${
                           studioForm.noiseReduction
-                            ? "text-toxic-300"
-                            : "text-lavender-200/50"
+                            ? "text-indigo-400"
+                            : "text-slate-500"
                         }`}
                       />
                       <div>
-                        <p className="text-xs font-semibold text-lavender-50">
+                        <p className="text-xs font-semibold text-white">
                           AI Studio Denoise
                         </p>
-                        <p className="text-[10px] text-lavender-200/60">
+                        <p className="text-[10px] text-slate-400">
                           Real-time vocal isolation
                         </p>
                       </div>
                     </div>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold ${
-                        studioForm.noiseReduction
-                          ? "bg-toxic-300 text-toxic-950"
-                          : "bg-midnight-800 text-lavender-200/60"
-                      }`}
-                    >
-                      {studioForm.noiseReduction && (
-                        <Check className="h-2.5 w-2.5" />
-                      )}
-                      {studioForm.noiseReduction ? "ON" : "OFF"}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`font-mono text-[10px] font-bold ${
+                          studioForm.noiseReduction
+                            ? "text-indigo-400"
+                            : "text-slate-500"
+                        }`}
+                      >
+                        {studioForm.noiseReduction ? "ON" : "OFF"}
+                      </span>
+                      <div
+                        className={`relative h-5 w-9 rounded-full transition-colors ${
+                          studioForm.noiseReduction
+                            ? "bg-indigo-600"
+                            : "bg-slate-700"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+                            studioForm.noiseReduction
+                              ? "translate-x-4"
+                              : "translate-x-0"
+                          }`}
+                        />
+                      </div>
+                    </div>
                   </button>
                 </form>
               ) : (
                 /* MODE 3: ACTIVE RECORDING TRANSPORT DECK */
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h1 className="truncate text-sm font-bold text-lavender-50">
+                    <h1 className="truncate text-sm font-bold text-white">
                       {activeMeeting.title}
                     </h1>
-                    {!recorder.isRecording && (
-                      <button
-                        type="button"
-                        onClick={discardActiveSession}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-lavender-500/25 bg-midnight-900 px-2.5 py-1 text-xs font-medium text-lavender-200 hover:bg-midnight-800"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        Reset
-                      </button>
-                    )}
                   </div>
 
-                  {/* Transport Buttons */}
-                  <div className="grid grid-cols-2 gap-2.5">
+                  {/* Transport Buttons: Pause/Resume | Stop & Save | Cancel */}
+                  <div className="grid grid-cols-3 gap-2">
                     {!recorder.isRecording ? (
                       <button
                         type="button"
                         onClick={() => recorder.startRecording(activeMeeting.id)}
-                        className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-lavender-500 px-4 py-2 text-xs font-bold text-midnight-950 hover:bg-lavender-400"
+                        disabled={isCancellingSession || isFinalizingSession}
+                        className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-3 py-2 text-xs font-bold text-white shadow-md shadow-indigo-600/25 hover:brightness-110 disabled:opacity-50"
                       >
                         <Mic className="h-4 w-4" />
-                        Resume Mic
+                        Resume
                       </button>
                     ) : recorder.isPaused ? (
                       <button
                         type="button"
                         onClick={recorder.resumeRecording}
-                        className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-toxic-300 px-4 py-2 text-xs font-bold text-toxic-950 hover:brightness-105"
+                        disabled={isCancellingSession || isFinalizingSession}
+                        className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-md shadow-emerald-600/25 hover:bg-emerald-500 disabled:opacity-50"
                       >
                         <Play className="h-4 w-4" />
                         Resume
@@ -809,7 +910,8 @@ export default function AudioRecordingPage() {
                       <button
                         type="button"
                         onClick={recorder.pauseRecording}
-                        className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+                        disabled={isCancellingSession || isFinalizingSession}
+                        className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
                       >
                         <Pause className="h-4 w-4" />
                         Pause
@@ -819,11 +921,30 @@ export default function AudioRecordingPage() {
                     <button
                       type="button"
                       onClick={handleStopAndFinalize}
-                      disabled={isFinalizingSession}
-                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-rose-600/25 hover:bg-rose-500 disabled:opacity-50"
+                      disabled={isFinalizingSession || isCancellingSession}
+                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-bold text-white shadow-lg shadow-rose-600/25 hover:bg-rose-500 disabled:opacity-50"
                     >
-                      <Square className="h-4 w-4" />
-                      {isFinalizingSession ? "Summarizing..." : "Finish"}
+                      {isFinalizingSession ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5 fill-current" />
+                      )}
+                      {isFinalizingSession ? "Saving..." : "Stop & Save"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCancelRecording}
+                      disabled={isFinalizingSession || isCancellingSession}
+                      title="Discard recording without saving"
+                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-slate-900/90 px-3 py-2 text-xs font-bold text-slate-300 transition hover:border-rose-500/40 hover:bg-rose-950/40 hover:text-rose-200 disabled:opacity-50"
+                    >
+                      {isCancellingSession ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <X className="h-4 w-4" />
+                      )}
+                      Cancel
                     </button>
                   </div>
 
@@ -834,11 +955,11 @@ export default function AudioRecordingPage() {
                       placeholder="Tag key moment..."
                       value={bookmarkLabel}
                       onChange={(e) => setBookmarkLabel(e.target.value)}
-                      className="min-h-[38px] flex-1 rounded-xl border border-lavender-500/20 bg-midnight-950/90 px-3 py-1.5 text-xs text-lavender-50 placeholder-lavender-200/40 focus:border-toxic-300 focus:outline-none"
+                      className="min-h-[38px] flex-1 rounded-xl border border-white/10 bg-slate-950/90 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
                     />
                     <button
                       type="submit"
-                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-toxic-500/35 bg-toxic-950/80 px-3 py-1.5 text-xs font-bold text-toxic-300 hover:bg-toxic-900"
+                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-bold text-indigo-300 hover:bg-indigo-500/25"
                     >
                       <Bookmark className="h-3.5 w-3.5" />
                       Pin
@@ -850,7 +971,7 @@ export default function AudioRecordingPage() {
                       {liveBookmarks.map((bm) => (
                         <span
                           key={bm.id}
-                          className="rounded-lg border border-toxic-500/30 bg-toxic-950/70 px-2 py-0.5 font-mono text-[10px] text-toxic-300"
+                          className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] text-indigo-300"
                         >
                           {formatDuration(bm.timestamp)} • {bm.label}
                         </span>
@@ -861,7 +982,7 @@ export default function AudioRecordingPage() {
               )}
             </div>
 
-            {/* Bottom Electric Lime CTA Button (Always visible on screen) */}
+            {/* Bottom Primary CTA Button (High-Contrast Indigo-Purple Gradient) */}
             {!activeMeeting && (
               <div className="relative z-10 pt-3.5">
                 {studioMode === "upload" ? (
@@ -871,7 +992,7 @@ export default function AudioRecordingPage() {
                     disabled={
                       isUploadingMedia || !selectedFile || isProcessingUpload
                     }
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-toxic-300 to-toxic-500 px-5 py-2.5 text-sm font-extrabold text-toxic-950 shadow-lg shadow-toxic-300/20 transition hover:brightness-105 active:scale-[0.99] disabled:opacity-45"
+                    className="group flex min-h-[46px] w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 bg-[length:200%_auto] px-5 py-3 text-sm font-bold text-white shadow-lg shadow-indigo-600/30 transition-all duration-300 hover:bg-right hover:shadow-indigo-500/40 active:scale-[0.99] disabled:opacity-45"
                   >
                     {isUploadingMedia || isProcessingUpload ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -889,9 +1010,15 @@ export default function AudioRecordingPage() {
                     type="submit"
                     form="studio-live-form"
                     disabled={isCreatingSession}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-toxic-300 to-toxic-500 px-5 py-2.5 text-sm font-extrabold text-toxic-950 shadow-lg shadow-toxic-300/20 transition hover:brightness-105 active:scale-[0.99] disabled:opacity-45"
+                    className="group flex min-h-[46px] w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 bg-[length:200%_auto] px-5 py-3 text-sm font-bold text-white shadow-lg shadow-indigo-600/30 transition-all duration-300 hover:bg-right hover:shadow-indigo-500/40 active:scale-[0.99] disabled:opacity-45"
                   >
-                    <Mic className="h-4 w-4" />
+                    {isCreatingSession ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/15">
+                        <Mic className="h-3.5 w-3.5 text-white" />
+                      </span>
+                    )}
                     {isCreatingSession
                       ? "Arming Studio..."
                       : "Start Live Recording"}

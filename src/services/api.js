@@ -6,22 +6,86 @@ function normalizeEndpoint(endpoint) {
   return cleanEndpoint.startsWith("/") ? cleanEndpoint : `/${cleanEndpoint}`;
 }
 
+/**
+ * Extracts the logged-in Supabase user's UUID from localStorage.
+ */
+export function getCurrentUserId() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith("sb-") && key.endsWith("-auth-token")) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        const uid =
+          parsed?.user?.id ||
+          parsed?.currentSession?.user?.id ||
+          parsed?.session?.user?.id;
+        if (uid) return String(uid);
+      }
+    }
+
+    const directId =
+      localStorage.getItem("meetmind_user_id") || localStorage.getItem("user_id");
+    if (directId) return directId;
+
+    const storedUser =
+      localStorage.getItem("meetmind_user") || localStorage.getItem("user");
+    if (storedUser) {
+      const parsedUser = JSON.parse(storedUser);
+      if (parsedUser?.id) return String(parsedUser.id);
+    }
+  } catch {
+    // Ignore storage access or JSON parse issues
+  }
+  return "";
+}
+
+/**
+ * Extracts the active Supabase JWT access_token from localStorage.
+ */
+export function getAuthToken() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith("sb-") && key.endsWith("-auth-token")) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        const token =
+          parsed?.access_token ||
+          parsed?.currentSession?.access_token ||
+          parsed?.session?.access_token;
+        if (token) return String(token);
+      }
+    }
+  } catch {
+    // Ignore storage access or JSON parse issues
+  }
+  return "";
+}
+
 export function getWebSocketUrl(meetingId) {
-  // Support both absolute URLs (http://...) and relative paths (/api/v1) behind reverse proxies
   const resolvedBase = API_BASE_URL.startsWith("http")
     ? API_BASE_URL
     : `${window.location.origin}${normalizeEndpoint(API_BASE_URL)}`;
 
   const wsBase = resolvedBase.replace(/^http/, "ws");
-  return `${wsBase}/ws/meetings/${encodeURIComponent(meetingId)}`;
+  const token = getAuthToken();
+  const query = token ? `?token=${encodeURIComponent(token)}` : "";
+  return `${wsBase}/ws/meetings/${encodeURIComponent(meetingId)}${query}`;
 }
 
 export async function apiRequest(endpoint, options = {}) {
   const url = `${API_BASE_URL}${normalizeEndpoint(endpoint)}`;
   const isFormData = options.body instanceof FormData;
+  const userId = getCurrentUserId();
+  const token = getAuthToken();
 
   const headers = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(userId ? { "X-User-Id": userId } : {}),
     ...(options.headers || {}),
   };
 
@@ -46,7 +110,6 @@ export async function apiRequest(endpoint, options = {}) {
 
 async function apiJson(endpoint, options = {}) {
   const response = await apiRequest(endpoint, options);
-  // Safely handle 204 No Content responses (e.g., DELETE endpoints)
   if (response.status === 204) return null;
   return response.json();
 }
@@ -55,8 +118,9 @@ function uploadWithProgress(endpoint, formData, { onProgress, signal, fallbackEr
   return new Promise((resolve, reject) => {
     const url = `${API_BASE_URL}${normalizeEndpoint(endpoint)}`;
     const xhr = new XMLHttpRequest();
+    const userId = getCurrentUserId();
+    const token = getAuthToken();
 
-    // Register upload listeners before open()/send() for consistent browser behavior
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && typeof onProgress === "function") {
         const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
@@ -65,6 +129,12 @@ function uploadWithProgress(endpoint, formData, { onProgress, signal, fallbackEr
     };
 
     xhr.open("POST", url);
+    if (token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    }
+    if (userId) {
+      xhr.setRequestHeader("X-User-Id", userId);
+    }
 
     if (signal) {
       if (signal.aborted) {
@@ -126,6 +196,10 @@ export const meetingApi = {
   },
 
   listMeetings: (search = "", options = {}) => {
+    const token = getAuthToken();
+    if (!token) {
+      return Promise.resolve({ meetings: [] });
+    }
     const query = search ? `?search=${encodeURIComponent(search)}` : "";
     return apiJson(`/meetings${query}`, options);
   },
@@ -158,6 +232,16 @@ export const meetingApi = {
   getOriginalAudioUrl: (meetingId) => `${API_BASE_URL}/audio/${meetingId}/original`,
 
   getEnhancedAudioUrl: (meetingId) => `${API_BASE_URL}/audio/${meetingId}/enhanced`,
+
+  fetchAuthenticatedAudioBlobUrl: async (meetingId, type = "original") => {
+    const endpoint =
+      type === "enhanced"
+        ? `/audio/${meetingId}/enhanced`
+        : `/audio/${meetingId}/original`;
+    const res = await apiRequest(endpoint);
+    const blob = await res.blob();
+    return window.URL.createObjectURL(blob);
+  },
 
   stopMeeting: (meetingId) =>
     apiJson(`/meetings/${meetingId}/stop`, {
@@ -241,6 +325,10 @@ export const documentApi = {
   },
 
   listDocuments: (search = "", options = {}) => {
+    const token = getAuthToken();
+    if (!token) {
+      return Promise.resolve({ documents: [] });
+    }
     const query = search ? `?search=${encodeURIComponent(search)}` : "";
     return apiJson(`/documents${query}`, options);
   },
@@ -260,9 +348,12 @@ export const documentApi = {
 };
 
 export const calendarApi = {
-  listEvents: (userId = "", options = {}) => {
-    const query = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
-    return apiJson(`/calendar/events${query}`, options);
+  listEvents: (_userId = "", options = {}) => {
+    const token = getAuthToken();
+    if (!token) {
+      return Promise.resolve({ events: [] });
+    }
+    return apiJson("/calendar/events", options);
   },
 
   createEvent: (payload) =>

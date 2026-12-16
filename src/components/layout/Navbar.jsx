@@ -29,7 +29,7 @@ export default function Navbar() {
 
   const navItems = [
     { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { to: "/", label: "Live Studio", icon: Mic },
+    { to: "/record", label: "Live Studio", icon: Mic },
     { to: "/meetings", label: "Meetings", icon: FolderOpen },
     { to: "/documents", label: "Files & AI", icon: FileText },
     { to: "/calendar", label: "Calendar", icon: Calendar },
@@ -37,8 +37,8 @@ export default function Navbar() {
   ];
 
   const isActive = (to) => {
-    if (to === "/") {
-      return location.pathname === "/" || location.pathname === "/record";
+    if (to === "/dashboard") {
+      return location.pathname === "/" || location.pathname.startsWith("/dashboard");
     }
     return location.pathname.startsWith(to);
   };
@@ -54,26 +54,26 @@ export default function Navbar() {
 
   return (
     <>
-      {/* Desktop Left Sidebar (md and up) */}
+      {/* Floating Desktop Left Sidebar (md and up) */}
       <aside
-        className={`hidden md:flex md:flex-col md:justify-between md:sticky md:top-0 md:h-screen shrink-0 border-r border-lavender-500/20 bg-lavender-50/85 backdrop-blur-xl dark:border-lavender-500/15 dark:bg-midnight-950/90 transition-all duration-300 z-40 ${
-          collapsed ? "w-[78px]" : "w-64"
+        className={`hidden md:flex md:flex-col md:justify-between md:sticky md:top-3.5 md:my-3.5 md:ml-3.5 md:h-[calc(100vh-1.75rem)] shrink-0 rounded-3xl border border-slate-200/80 bg-white/85 backdrop-blur-2xl shadow-xl shadow-slate-900/10 dark:border-indigo-500/20 dark:bg-[#12121C]/90 dark:shadow-2xl dark:shadow-black/60 transition-all duration-300 z-40 ${
+          collapsed ? "w-[76px]" : "w-64"
         }`}
       >
         {/* Top: Brand + Collapse Toggle + Nav Links */}
-        <div className="flex flex-col gap-6 p-3.5">
+        <div className="flex flex-col gap-5 overflow-y-auto p-3.5">
           {/* Brand Row */}
           <div className="flex items-center justify-between gap-2 px-1 pt-1">
-            <Link to="/" className="flex items-center gap-2.5 overflow-hidden">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-lavender-500 to-lavender-300 shadow-lg shadow-lavender-500/25">
-                <Sparkles className="h-5 w-5 text-midnight-950" />
+            <Link to="/dashboard" className="flex items-center gap-2.5 overflow-hidden">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-purple-500 to-indigo-400 shadow-lg shadow-indigo-500/25">
+                <Sparkles className="h-5 w-5 text-white" />
               </div>
               {!collapsed && (
                 <div className="flex items-center truncate">
-                  <span className="text-lg font-bold tracking-tight text-midnight-950 dark:text-lavender-50">
+                  <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
                     MeetMind
                   </span>
-                  <span className="ml-1.5 rounded-md border border-lavender-500/35 bg-lavender-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-midnight-900 dark:text-lavender-300">
+                  <span className="ml-1.5 rounded-md border border-indigo-500/35 bg-indigo-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
                     AI
                   </span>
                 </div>
@@ -84,7 +84,7 @@ export default function Navbar() {
               type="button"
               onClick={() => setCollapsed(!collapsed)}
               title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-midnight-900/60 hover:bg-lavender-200/60 hover:text-midnight-950 dark:text-lavender-200/60 dark:hover:bg-midnight-800 dark:hover:text-lavender-50 transition"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white transition"
             >
               {collapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -97,8 +97,8 @@ export default function Navbar() {
           {/* Live Recording Pill (if active) */}
           {activeMeeting && (
             <Link
-              to="/"
-              className={`flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300 ${
+              to="/record"
+              className={`flex items-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300 ${
                 collapsed ? "justify-center px-0" : ""
               }`}
               title="Return to active session"
@@ -116,7 +116,7 @@ export default function Navbar() {
           {/* Navigation Links */}
           <nav className="flex flex-col gap-1.5">
             {!collapsed && (
-              <span className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-widest text-midnight-900/45 dark:text-lavender-200/45">
+              <span className="px-3 pb-1 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
                 Workspace
               </span>
             )}
@@ -127,12 +127,12 @@ export default function Navbar() {
                   key={to}
                   to={to}
                   title={collapsed ? label : undefined}
-                  className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
+                  className={`flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition-all ${
                     collapsed ? "justify-center px-0" : ""
                   } ${
                     active
-                      ? "bg-lavender-500 text-midnight-950 font-semibold shadow-md shadow-lavender-500/25"
-                      : "text-midnight-900/75 hover:bg-lavender-200/50 hover:text-midnight-950 dark:text-lavender-200/80 dark:hover:bg-midnight-800 dark:hover:text-lavender-50"
+                      ? "bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-semibold shadow-md shadow-indigo-600/25"
+                      : "text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-white"
                   }`}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
@@ -144,27 +144,27 @@ export default function Navbar() {
         </div>
 
         {/* Bottom: API Status, Theme Toggle & Logout */}
-        <div className="flex flex-col gap-2 border-t border-lavender-500/15 p-3.5">
+        <div className="flex flex-col gap-2 border-t border-slate-200/70 p-3.5 dark:border-white/10">
           {/* API Status */}
           <div
-            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
+            className={`flex items-center gap-2 rounded-2xl border px-3 py-2 text-xs font-medium ${
               collapsed ? "justify-center px-0" : ""
             } ${
               backendStatus === "online"
                 ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                 : backendStatus === "offline"
                 ? "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300"
-                : "border-lavender-500/25 bg-lavender-500/10 text-lavender-300"
+                : "border-indigo-500/25 bg-indigo-500/10 text-indigo-300"
             }`}
             title={`API Status: ${backendStatus}`}
           >
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${
                 backendStatus === "online"
-                  ? "bg-emerald-500 animate-pulse"
+                  ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
                   : backendStatus === "offline"
                   ? "bg-rose-500"
-                  : "bg-lavender-400"
+                  : "bg-indigo-400"
               }`}
             />
             {!collapsed && (
@@ -183,18 +183,18 @@ export default function Navbar() {
             type="button"
             onClick={toggleTheme}
             title="Toggle color theme"
-            className={`flex items-center gap-3 rounded-xl border border-lavender-500/20 bg-lavender-100/70 px-3 py-2 text-xs font-medium text-midnight-900 transition hover:bg-lavender-200 dark:bg-midnight-900/90 dark:text-lavender-200 dark:hover:bg-midnight-800 ${
+            className={`flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-slate-100/80 px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-200/80 dark:border-white/10 dark:bg-slate-950/80 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white ${
               collapsed ? "justify-center px-0" : ""
             }`}
           >
             {preferences.theme === "dark" ? (
               <>
-                <Sun className="h-4 w-4 shrink-0 text-lavender-300" />
+                <Sun className="h-4 w-4 shrink-0 text-amber-300" />
                 {!collapsed && <span>Light Mode</span>}
               </>
             ) : (
               <>
-                <Moon className="h-4 w-4 shrink-0 text-midnight-900" />
+                <Moon className="h-4 w-4 shrink-0 text-indigo-600" />
                 {!collapsed && <span>Dark Mode</span>}
               </>
             )}
@@ -205,7 +205,7 @@ export default function Navbar() {
             type="button"
             onClick={handleLogout}
             title="Sign out"
-            className={`flex items-center gap-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300 ${
+            className={`flex items-center gap-3 rounded-2xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300 ${
               collapsed ? "justify-center px-0" : ""
             }`}
           >
@@ -215,14 +215,14 @@ export default function Navbar() {
         </div>
       </aside>
 
-      {/* Mobile Top Mini Header (< 768px) */}
-      <header className="sticky top-0 z-40 flex items-center justify-between border-b border-lavender-500/15 bg-lavender-50/85 px-4 py-3 backdrop-blur-xl dark:bg-midnight-950/85 md:hidden">
-        <Link to="/" className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-lavender-500 to-lavender-300">
-            <Sparkles className="h-4 w-4 text-midnight-950" />
+      {/* Mobile Floating Top Mini Header (< 768px) */}
+      <header className="sticky top-2.5 z-40 mx-3 mt-2.5 flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white/85 px-4 py-2.5 shadow-lg backdrop-blur-2xl dark:border-indigo-500/20 dark:bg-[#12121C]/90 md:hidden">
+        <Link to="/dashboard" className="flex items-center gap-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-500">
+            <Sparkles className="h-4 w-4 text-white" />
           </div>
-          <span className="text-base font-bold text-midnight-950 dark:text-lavender-50">
-            MeetMind <span className="text-xs text-lavender-400">AI</span>
+          <span className="text-base font-bold text-slate-900 dark:text-white">
+            MeetMind <span className="text-xs text-indigo-400">AI</span>
           </span>
         </Link>
 
@@ -230,10 +230,10 @@ export default function Navbar() {
           <button
             type="button"
             onClick={toggleTheme}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-lavender-500/20 bg-midnight-900/80 text-lavender-200"
+            className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-slate-700 dark:border-white/10 dark:bg-slate-950 dark:text-slate-200"
           >
             {preferences.theme === "dark" ? (
-              <Sun className="h-4 w-4 text-lavender-300" />
+              <Sun className="h-4 w-4 text-amber-300" />
             ) : (
               <Moon className="h-4 w-4" />
             )}
@@ -241,17 +241,17 @@ export default function Navbar() {
           <button
             type="button"
             onClick={handleLogout}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/25 bg-rose-500/10 text-rose-300"
+            className="flex h-8 w-8 items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 text-rose-400"
           >
             <LogOut className="h-4 w-4" />
           </button>
         </div>
       </header>
 
-      {/* Mobile Bottom Tab Bar (< 768px) */}
+      {/* Mobile Floating Bottom Tab Dock (< 768px) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-6 border-t border-lavender-500/20 bg-lavender-50/90 px-1 py-1.5 backdrop-blur-xl dark:border-lavender-500/15 dark:bg-midnight-950/95 md:hidden"
+        className="fixed bottom-3 left-3 right-3 z-40 grid grid-cols-6 rounded-2xl border border-slate-200/80 bg-white/90 px-1.5 py-1.5 shadow-2xl shadow-black/40 backdrop-blur-2xl dark:border-indigo-500/20 dark:bg-[#12121C]/95 md:hidden"
       >
         {navItems.map(({ to, label, icon: Icon }) => {
           const active = isActive(to);
@@ -261,8 +261,8 @@ export default function Navbar() {
               to={to}
               className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-medium transition ${
                 active
-                  ? "bg-lavender-500/20 text-midnight-950 font-semibold dark:bg-lavender-500/20 dark:text-lavender-300"
-                  : "text-midnight-900/60 hover:text-midnight-950 dark:text-lavender-200/60 dark:hover:text-lavender-50"
+                  ? "bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-semibold shadow-sm"
+                  : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
               }`}
             >
               <Icon className="h-4 w-4 shrink-0" />

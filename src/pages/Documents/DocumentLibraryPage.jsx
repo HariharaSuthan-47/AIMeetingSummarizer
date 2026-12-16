@@ -15,6 +15,7 @@ import {
   ListChecks,
   AlignLeft,
   FileCheck2,
+  FolderOpen,
 } from "lucide-react";
 import { documentApi } from "../../services/api";
 import { formatDate } from "../../utils/formatters";
@@ -24,8 +25,13 @@ const ALLOWED_EXTS = [".pdf", ".docx", ".txt"];
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB"];
-  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  const idx = Math.min(
+    Math.floor(Math.log(bytes) / Math.log(1024)),
+    units.length - 1
+  );
+  return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1)} ${
+    units[idx]
+  }`;
 }
 
 export default function DocumentLibraryPage() {
@@ -83,7 +89,9 @@ export default function DocumentLibraryPage() {
     const lowerName = file.name.toLowerCase();
     const isValidExt = ALLOWED_EXTS.some((ext) => lowerName.endsWith(ext));
     if (!isValidExt) {
-      setErrorMsg("Unsupported file type. Please upload a PDF, DOCX, or TXT file.");
+      setErrorMsg(
+        "Unsupported file type. Please upload a PDF, DOCX, or TXT file."
+      );
       return;
     }
 
@@ -101,9 +109,14 @@ export default function DocumentLibraryPage() {
         setUploadProgress(pct);
       });
       const created = res.document;
-      setDocuments((prev) => [created, ...prev.filter((d) => d.id !== created.id)]);
+      setDocuments((prev) => [
+        created,
+        ...prev.filter((d) => d.id !== created.id),
+      ]);
       setSelectedDocId(created.id);
-      setStatusBanner(`"${created.filename}" uploaded and indexed (${created.word_count.toLocaleString()} words).`);
+      setStatusBanner(
+        `"${created.filename}" uploaded and indexed (${created.word_count.toLocaleString()} words).`
+      );
     } catch (err) {
       setErrorMsg(err.message || "Failed to upload file.");
     } finally {
@@ -136,7 +149,9 @@ export default function DocumentLibraryPage() {
       const res = await documentApi.summarizeDocument(docId, forceRegenerate);
       const updatedDoc = res.document;
       setDocuments((prev) =>
-        prev.map((d) => (d.id === docId ? { ...d, ...updatedDoc, summary: res.summary } : d))
+        prev.map((d) =>
+          d.id === docId ? { ...d, ...updatedDoc, summary: res.summary } : d
+        )
       );
       setSelectedDocId(docId);
       setStatusBanner(
@@ -153,7 +168,8 @@ export default function DocumentLibraryPage() {
 
   const handleDelete = async (e, docId) => {
     e.stopPropagation();
-    if (!window.confirm("Remove this file and its summary from your library?")) return;
+    if (!window.confirm("Remove this file and its summary from your library?"))
+      return;
     setErrorMsg("");
     try {
       await documentApi.deleteDocument(docId);
@@ -176,7 +192,9 @@ export default function DocumentLibraryPage() {
     const bullets = (s.bullet_points || []).map((b) => `- ${b}`).join("\n");
     return [
       `DOCUMENT AI SUMMARY: ${doc.filename}`,
-      `File Type: ${doc.file_type} | Words: ${doc.word_count.toLocaleString()} | Generated: ${formatDate(doc.updated_at)}`,
+      `File Type: ${doc.file_type} | Words: ${doc.word_count.toLocaleString()} | Generated: ${formatDate(
+        doc.updated_at
+      )}`,
       "",
       "=== SHORT SUMMARY ===",
       s.short_summary || "",
@@ -196,7 +214,9 @@ export default function DocumentLibraryPage() {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(""), 2000);
     } catch {
-      setErrorMsg("Unable to copy to clipboard. Please check browser permissions.");
+      setErrorMsg(
+        "Unable to copy to clipboard. Please check browser permissions."
+      );
     }
   };
 
@@ -229,340 +249,338 @@ export default function DocumentLibraryPage() {
   }, [selectedDoc, activeTab]);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
-      {/* Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-            Document Intelligence
-          </span>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-            Upload Files & AI Summary
-          </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Upload existing PDF, DOCX, or TXT files to organize your library and generate short,
-            detailed, and bullet-point AI summaries.
-          </p>
-        </div>
+    <div className="grid w-full grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+      {/* Left Floating Console: Upload & File Library (4 Cols) */}
+      <div className="liquid-glass relative flex flex-col rounded-3xl border border-indigo-500/20 bg-[#12121C]/90 p-5 shadow-2xl shadow-black/50 backdrop-blur-2xl lg:sticky lg:top-3.5 lg:col-span-4 lg:h-[calc(100vh-3rem)]">
+        <div className="pointer-events-none absolute -top-20 left-1/2 h-36 w-64 -translate-x-1/2 rounded-full bg-indigo-500/20 blur-3xl" />
 
-        <button
-          type="button"
-          onClick={() => fetchDocuments(searchQuery)}
-          className="inline-flex min-h-[42px] self-start items-center gap-2 rounded-xl border border-slate-300/80 bg-white/80 px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200 dark:hover:bg-slate-800 sm:self-auto"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`} />
-          Refresh Library
-        </button>
-      </div>
+        {/* Library Header */}
+        <div className="relative z-10 flex items-center justify-between border-b border-white/10 pb-3.5">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <FolderOpen className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-indigo-300">
+                Document Vault
+              </span>
+            </div>
+            <h2 className="mt-0.5 text-base font-extrabold text-white">
+              Files & AI ({documents.length})
+            </h2>
+          </div>
 
-      {/* Upload Dropzone Card */}
-      <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setIsDragging(true);
-        }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={handleDrop}
-        className={`liquid-glass rounded-2xl border-2 border-dashed p-6 text-center transition-all sm:p-8 ${
-          isDragging
-            ? "border-indigo-500 bg-indigo-500/10"
-            : "border-slate-300/90 hover:border-indigo-400 dark:border-slate-700/90 dark:hover:border-indigo-500/70"
-        }`}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
-          onChange={handleFileChange}
-          className="hidden"
-        />
-
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
-          <UploadCloud className="h-6 w-6" />
-        </div>
-
-        <h2 className="mt-3 text-base font-semibold text-slate-900 dark:text-white">
-          Drag & drop your file here, or browse
-        </h2>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Supports PDF, DOCX, and TXT files up to 20 MB
-        </p>
-
-        <div className="mt-4">
           <button
             type="button"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition hover:brightness-110 disabled:opacity-50"
+            onClick={() => fetchDocuments(searchQuery)}
+            title="Refresh library"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-slate-950/80 text-slate-300 transition hover:border-indigo-500/40 hover:text-white"
           >
-            {uploading ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Uploading & Extracting Text...
-              </>
-            ) : (
-              <>
-                <UploadCloud className="h-4 w-4" />
-                Select File (PDF, DOCX, TXT)
-              </>
-            )}
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`}
+            />
           </button>
         </div>
 
-        {/* Upload Progress Bar */}
-        {uploading && (
-          <div className="mx-auto mt-5 max-w-md text-left">
-            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
-              <span className="truncate pr-2">{uploadingFilename}</span>
-              <span>{uploadProgress}%</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 transition-all duration-200"
-                style={{ width: `${uploadProgress}%` }}
-              />
-            </div>
-          </div>
-        )}
-      </div>
+        {/* Compact Drag & Drop Upload Box */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          onClick={() => !uploading && fileInputRef.current?.click()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if ((e.key === "Enter" || e.key === " ") && !uploading) {
+              fileInputRef.current?.click();
+            }
+          }}
+          className={`relative z-10 mt-3.5 cursor-pointer rounded-2xl border-2 border-dashed p-3.5 text-center transition-all ${
+            isDragging
+              ? "border-indigo-400 bg-indigo-500/15"
+              : "border-indigo-500/30 bg-slate-950/80 hover:border-indigo-400/70 hover:bg-slate-900/90"
+          }`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+            onChange={handleFileChange}
+            className="hidden"
+          />
 
-      {/* Status & Error Banners */}
-      {errorMsg && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-sm text-rose-700 dark:text-rose-200">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {statusBanner && !errorMsg && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-sm text-emerald-700 dark:text-emerald-200">
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-          <span>{statusBanner}</span>
-        </div>
-      )}
-
-      {/* Main Split Workspace: File Library (Left) + AI Summary Viewer (Right) */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* File Library Column */}
-        <div className="space-y-4 lg:col-span-5">
-          <div className="liquid-glass rounded-2xl p-4 sm:p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-white">
-                <FileText className="h-4 w-4 text-indigo-500" />
-                File Library ({documents.length})
-              </h2>
-            </div>
-
-            {/* Search Library */}
-            <form onSubmit={handleSearchSubmit} className="mt-3 flex gap-2">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search files..."
-                  className="min-h-[38px] w-full rounded-xl border border-slate-300/80 bg-white/80 py-1.5 pl-9 pr-3 text-xs text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900/70 dark:text-white"
-                />
-              </div>
-              <button
-                type="submit"
-                className="min-h-[38px] rounded-xl border border-slate-300/80 bg-slate-100 px-3 text-xs font-medium text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              >
-                Filter
-              </button>
-            </form>
-
-            {/* File Cards */}
-            <div className="mt-4 max-h-[540px] space-y-2.5 overflow-y-auto pr-1">
-              {loadingList && documents.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500">
-                  Loading file library...
-                </div>
-              ) : documents.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-300/80 p-6 text-center dark:border-slate-800">
-                  <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                    No files uploaded yet
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Upload a PDF, DOCX, or TXT document above to get started.
-                  </p>
-                </div>
+          <div className="flex items-center justify-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/15 text-indigo-300">
+              {uploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                documents.map((doc) => {
-                  const isSelected = doc.id === selectedDocId;
-                  const isProc = summarizingId === doc.id;
-                  return (
-                    <div
-                      key={doc.id}
-                      onClick={() => setSelectedDocId(doc.id)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") setSelectedDocId(doc.id);
-                      }}
-                      className={`group cursor-pointer rounded-xl border p-3.5 transition-all ${
-                        isSelected
-                          ? "border-indigo-500 bg-indigo-500/10 shadow-sm"
-                          : "border-slate-200/80 bg-white/60 hover:border-indigo-400/60 dark:border-slate-800 dark:bg-slate-950/50"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="shrink-0 rounded-md border border-indigo-500/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-300">
-                              {doc.file_type}
-                            </span>
-                            {doc.summary && (
-                              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                                <FileCheck2 className="h-3 w-3" /> Summarized
-                              </span>
-                            )}
-                          </div>
-                          <h3 className="mt-1.5 truncate text-sm font-semibold text-slate-900 dark:text-white">
-                            {doc.filename}
-                          </h3>
-                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            {formatBytes(doc.file_size)} • {doc.word_count.toLocaleString()} words •{" "}
-                            {formatDate(doc.created_at)}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={(e) => handleDelete(e, doc.id)}
-                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-500"
-                          title="Delete file"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-
-                      <div className="mt-3 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          disabled={isProc}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedDocId(doc.id);
-                            handleGenerateSummary(doc.id, Boolean(doc.summary));
-                          }}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
-                        >
-                          {isProc ? (
-                            <>
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              Summarizing...
-                            </>
-                          ) : (
-                            <>
-                              <Sparkles className="h-3.5 w-3.5" />
-                              {doc.summary ? "Regenerate Summary" : "Generate AI Summary"}
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
+                <UploadCloud className="h-4 w-4" />
               )}
             </div>
+            <div className="text-left">
+              <p className="text-xs font-bold text-white">
+                {uploading ? "Uploading File..." : "Drop PDF, DOCX, or TXT"}
+              </p>
+              <p className="text-[10px] text-slate-400">
+                Click to browse • Max 20 MB
+              </p>
+            </div>
           </div>
+
+          {uploading && (
+            <div className="mt-2.5">
+              <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-indigo-300">
+                <span className="truncate pr-2">{uploadingFilename}</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-200"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Summary Output Column */}
-        <div className="lg:col-span-7">
-          {!selectedDoc ? (
-            <div className="liquid-glass flex min-h-[360px] flex-col items-center justify-center rounded-2xl p-8 text-center">
-              <Sparkles className="h-10 w-10 text-indigo-500" />
-              <h3 className="mt-3 text-lg font-semibold text-slate-900 dark:text-white">
-                Select or Upload a Document
-              </h3>
-              <p className="mt-1 max-w-md text-sm text-slate-600 dark:text-slate-400">
-                Choose any file from your library to view its short summary, detailed breakdown, and
-                bullet-point highlights.
+        {/* Search Input */}
+        <form onSubmit={handleSearchSubmit} className="relative z-10 mt-3 flex gap-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search uploaded files..."
+              className="min-h-[34px] w-full rounded-xl border border-white/10 bg-slate-950/90 pl-8 pr-3 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            className="min-h-[34px] shrink-0 rounded-xl border border-indigo-500/30 bg-indigo-500/15 px-3 text-xs font-bold text-indigo-300 transition hover:bg-indigo-500/25"
+          >
+            Go
+          </button>
+        </form>
+
+        {/* Scrollable File List */}
+        <div className="relative z-10 mt-3.5 flex-1 space-y-2.5 overflow-y-auto pr-1">
+          {loadingList && documents.length === 0 ? (
+            <div className="space-y-2.5">
+              {[1, 2, 3].map((n) => (
+                <div
+                  key={n}
+                  className="h-24 animate-pulse rounded-2xl border border-white/5 bg-slate-950/60"
+                />
+              ))}
+            </div>
+          ) : documents.length === 0 ? (
+            <div className="flex h-full min-h-[160px] flex-col items-center justify-center rounded-2xl border border-dashed border-indigo-500/25 bg-slate-950/60 p-6 text-center">
+              <FileText className="h-7 w-7 text-indigo-400/70" />
+              <p className="mt-2 text-xs font-bold text-white">
+                No files uploaded yet
+              </p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Upload a PDF, DOCX, or TXT document above to summarize.
               </p>
             </div>
           ) : (
-            <div className="liquid-glass space-y-5 rounded-2xl p-5 sm:p-6">
-              {/* Selected Document Header */}
-              <div className="flex flex-col justify-between gap-4 border-b border-slate-200/80 pb-4 dark:border-slate-800 sm:flex-row sm:items-start">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-xs font-bold uppercase text-indigo-700 dark:text-indigo-300">
-                      {selectedDoc.file_type}
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      {formatBytes(selectedDoc.file_size)} •{" "}
-                      {selectedDoc.word_count.toLocaleString()} words
-                    </span>
-                  </div>
-                  <h2 className="mt-1.5 break-words text-lg font-bold text-slate-900 dark:text-white sm:text-xl">
-                    {selectedDoc.filename}
-                  </h2>
-                </div>
-
-                {/* Summary Actions: Copy & Download */}
-                {selectedDoc.summary && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopy(formatSummaryTextForExport(selectedDoc), "all")
-                      }
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-800 transition hover:border-indigo-500 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
-                    >
-                      {copiedKey === "all" ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 text-emerald-500" />
-                          Copied All
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5" />
-                          Copy All
-                        </>
+            documents.map((doc) => {
+              const isSelected = doc.id === selectedDocId;
+              const isProc = summarizingId === doc.id;
+              return (
+                <div
+                  key={doc.id}
+                  onClick={() => setSelectedDocId(doc.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ")
+                      setSelectedDocId(doc.id);
+                  }}
+                  className={`group cursor-pointer rounded-2xl border p-3.5 transition-all ${
+                    isSelected
+                      ? "border-indigo-500/60 bg-indigo-500/15 shadow-md shadow-indigo-950/40"
+                      : "border-white/10 bg-slate-950/75 hover:border-indigo-500/40 hover:bg-slate-900/90"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-md border border-indigo-500/35 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-indigo-300">
+                        {doc.file_type}
+                      </span>
+                      {doc.summary && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                          <FileCheck2 className="h-3 w-3" /> Summarized
+                        </span>
                       )}
-                    </button>
+                    </div>
 
                     <button
                       type="button"
-                      onClick={() => handleDownloadSummary(selectedDoc)}
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-500"
+                      onClick={(e) => handleDelete(e, doc.id)}
+                      className="-mr-1 -mt-1 rounded-lg p-1 text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-400"
+                      title="Delete file"
                     >
-                      <Download className="h-3.5 w-3.5" />
-                      Download .TXT
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                )}
+
+                  <h3
+                    title={doc.filename}
+                    className="mt-2 truncate text-xs font-bold text-white sm:text-sm"
+                  >
+                    {doc.filename}
+                  </h3>
+
+                  <p className="mt-1 font-mono text-[10px] text-slate-400">
+                    {formatBytes(doc.file_size)} •{" "}
+                    {doc.word_count.toLocaleString()} words
+                  </p>
+
+                  <button
+                    type="button"
+                    disabled={isProc}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedDocId(doc.id);
+                      handleGenerateSummary(doc.id, Boolean(doc.summary));
+                    }}
+                    className="mt-3 inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm shadow-indigo-600/25 transition hover:brightness-110 disabled:opacity-50"
+                  >
+                    {isProc ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Summarizing...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {doc.summary
+                          ? "Regenerate Summary"
+                          : "Generate AI Summary"}
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Right Floating Viewer: AI Document Intelligence Panel (8 Cols) */}
+      <div className="liquid-glass flex flex-col rounded-3xl border border-indigo-500/20 bg-[#12121C]/90 p-5 sm:p-6 shadow-2xl shadow-black/50 backdrop-blur-2xl lg:col-span-8 lg:h-[calc(100vh-3rem)]">
+        {/* Status & Error Alerts */}
+        {errorMsg && (
+          <div className="mb-4 flex items-center gap-2.5 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-200">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {statusBanner && !errorMsg && (
+          <div className="mb-4 flex items-center gap-2.5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-200">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>{statusBanner}</span>
+          </div>
+        )}
+
+        {!selectedDoc ? (
+          <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-indigo-500/25 bg-slate-950/60 p-8 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-indigo-500/30 bg-indigo-500/15 text-indigo-300">
+              <Sparkles className="h-7 w-7" />
+            </div>
+            <h3 className="mt-4 text-lg font-extrabold text-white">
+              Document AI Studio
+            </h3>
+            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400 sm:text-sm">
+              Upload or select a PDF, DOCX, or TXT file from the left vault to extract short summaries, bullet-point takeaways, and deep analysis.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col overflow-hidden">
+            {/* Selected Document Header */}
+            <div className="flex flex-col justify-between gap-4 border-b border-white/10 pb-4 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-md border border-indigo-500/35 bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-indigo-300">
+                    {selectedDoc.file_type}
+                  </span>
+                  <span className="font-mono text-xs text-slate-400">
+                    {formatBytes(selectedDoc.file_size)} •{" "}
+                    {selectedDoc.word_count.toLocaleString()} words •{" "}
+                    {formatDate(selectedDoc.created_at)}
+                  </span>
+                </div>
+                <h1 className="mt-1.5 truncate text-lg font-extrabold text-white sm:text-xl">
+                  {selectedDoc.filename}
+                </h1>
               </div>
 
-              {/* If Not Yet Summarized */}
+              {/* Export Actions */}
+              {selectedDoc.summary && (
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(formatSummaryTextForExport(selectedDoc), "all")
+                    }
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950/90 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-indigo-500/40 hover:text-white"
+                  >
+                    {copiedKey === "all" ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        Copied All
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5 text-indigo-400" />
+                        Copy All
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSummary(selectedDoc)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-indigo-600/25 transition hover:brightness-110"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export .TXT
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Body Area: Scrollable Preview or AI Summary */}
+            <div className="mt-4 flex-1 overflow-y-auto pr-1">
               {!selectedDoc.summary ? (
                 <div className="space-y-4">
-                  <div className="rounded-xl border border-slate-200/80 bg-white/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  <div className="rounded-2xl border border-white/10 bg-slate-950/80 p-4 sm:p-5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
                       Extracted Text Preview
                     </p>
-                    <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                    <p className="mt-2.5 whitespace-pre-line text-xs leading-relaxed text-slate-300">
                       {selectedDoc.preview_text}
                       {selectedDoc.char_count > 400 ? "..." : ""}
                     </p>
                   </div>
 
-                  <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-6 text-center">
-                    <Sparkles className="mx-auto h-8 w-8 text-indigo-500" />
-                    <h3 className="mt-2 text-base font-semibold text-slate-900 dark:text-white">
-                      Ready to Summarize
+                  <div className="rounded-2xl border border-indigo-500/25 bg-indigo-500/10 p-6 text-center">
+                    <Sparkles className="mx-auto h-8 w-8 text-indigo-400" />
+                    <h3 className="mt-2.5 text-base font-bold text-white">
+                      Ready for AI Synthesis
                     </h3>
-                    <p className="mx-auto mt-1 max-w-md text-xs text-slate-600 dark:text-slate-400">
-                      Generate short, detailed, and bullet-point summaries in a single AI pass.
+                    <p className="mx-auto mt-1 max-w-md text-xs text-slate-300">
+                      Extract an executive overview, bullet-point takeaways, and detailed analysis in one AI pass.
                     </p>
                     <button
                       type="button"
                       disabled={summarizingId === selectedDoc.id}
                       onClick={() => handleGenerateSummary(selectedDoc.id, false)}
-                      className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition hover:bg-indigo-500 disabled:opacity-50"
+                      className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 px-6 py-2.5 text-xs font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:brightness-110 disabled:opacity-50 sm:text-sm"
                     >
                       {summarizingId === selectedDoc.id ? (
                         <>
@@ -579,24 +597,31 @@ export default function DocumentLibraryPage() {
                   </div>
                 </div>
               ) : (
-                /* Summary View Tabs + Content */
                 <div className="space-y-4">
-                  {/* Format Switcher Tabs */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex rounded-xl border border-slate-200/80 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900/80">
+                  {/* Format Switcher Tabs + Section Copy */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="inline-flex flex-wrap rounded-2xl border border-white/10 bg-slate-950/90 p-1">
                       {[
                         { id: "short", label: "Short Summary", icon: Sparkles },
-                        { id: "bullets", label: "Bullet Points", icon: ListChecks },
-                        { id: "detailed", label: "Detailed Summary", icon: AlignLeft },
+                        {
+                          id: "bullets",
+                          label: "Bullet Points",
+                          icon: ListChecks,
+                        },
+                        {
+                          id: "detailed",
+                          label: "Detailed Summary",
+                          icon: AlignLeft,
+                        },
                       ].map(({ id, label, icon: Icon }) => (
                         <button
                           key={id}
                           type="button"
                           onClick={() => setActiveTab(id)}
-                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
                             activeTab === id
-                              ? "bg-indigo-600 text-white shadow-sm"
-                              : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                              ? "bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-sm"
+                              : "text-slate-400 hover:text-white"
                           }`}
                         >
                           <Icon className="h-3.5 w-3.5" />
@@ -608,30 +633,30 @@ export default function DocumentLibraryPage() {
                     <button
                       type="button"
                       onClick={() => handleCopy(currentTabText, activeTab)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300/80 bg-white/80 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                      className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-indigo-500/40 hover:text-white"
                     >
                       {copiedKey === activeTab ? (
                         <>
-                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
                           Copied
                         </>
                       ) : (
                         <>
-                          <Copy className="h-3.5 w-3.5" />
+                          <Copy className="h-3.5 w-3.5 text-indigo-400" />
                           Copy Section
                         </>
                       )}
                     </button>
                   </div>
 
-                  {/* Active Tab Display */}
-                  <div className="rounded-xl border border-slate-200/80 bg-white/70 p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-950/60">
+                  {/* Active Summary Content Card */}
+                  <div className="rounded-2xl border border-white/10 bg-slate-950/80 p-5">
                     {activeTab === "short" && (
                       <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                        <h3 className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
                           Short Executive Summary
                         </h3>
-                        <p className="mt-2.5 text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                        <p className="mt-3 text-sm leading-relaxed text-slate-200">
                           {selectedDoc.summary.short_summary}
                         </p>
                       </div>
@@ -639,26 +664,28 @@ export default function DocumentLibraryPage() {
 
                     {activeTab === "bullets" && (
                       <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                        <h3 className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
                           Key Bullet-Point Takeaways
                         </h3>
-                        <ul className="mt-3 space-y-2.5 text-sm leading-relaxed text-slate-800 dark:text-slate-200">
-                          {(selectedDoc.summary.bullet_points || []).map((point, idx) => (
-                            <li key={idx} className="flex items-start gap-2.5">
-                              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500" />
-                              <span>{point}</span>
-                            </li>
-                          ))}
+                        <ul className="mt-3 space-y-2.5 text-sm leading-relaxed text-slate-200">
+                          {(selectedDoc.summary.bullet_points || []).map(
+                            (point, idx) => (
+                              <li key={idx} className="flex items-start gap-2.5">
+                                <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
+                                <span>{point}</span>
+                              </li>
+                            )
+                          )}
                         </ul>
                       </div>
                     )}
 
                     {activeTab === "detailed" && (
                       <div>
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                        <h3 className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
                           Detailed Document Summary
                         </h3>
-                        <div className="mt-2.5 space-y-3 text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                        <div className="mt-3 space-y-3 text-sm leading-relaxed text-slate-200">
                           {(selectedDoc.summary.detailed_summary || "")
                             .split(/\n\n+/)
                             .filter(Boolean)
@@ -672,8 +699,8 @@ export default function DocumentLibraryPage() {
                 </div>
               )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

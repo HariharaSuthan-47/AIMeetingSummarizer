@@ -11,15 +11,15 @@ import SettingsPage from "../pages/Settings/SettingsPage";
 export default function AppRoutes() {
   return (
     <Routes>
-      <Route path="/" element={<AudioRecordingPage />} />
-      <Route path="/record" element={<AudioRecordingPage />} />
+      <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/dashboard" element={<DashboardPage />} />
+      <Route path="/record" element={<AudioRecordingPage />} />
       <Route path="/meetings" element={<MeetingsPage />} />
       <Route path="/meetings/:meetingId" element={<MeetingDetailPage />} />
       <Route path="/documents" element={<DocumentLibraryPage />} />
       <Route path="/calendar" element={<CalendarPage />} />
       <Route path="/settings" element={<SettingsPage />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
   );
 }

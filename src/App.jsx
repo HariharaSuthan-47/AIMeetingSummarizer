@@ -36,17 +36,17 @@ export default function App() {
         </Routes>
       ) : (
         <MeetingProvider>
-          <div className="relative min-h-screen w-full overflow-x-hidden bg-gradient-to-br from-lavender-50 via-lavender-100/40 to-lavender-200/30 text-midnight-950 dark:from-midnight-950 dark:via-midnight-900 dark:to-midnight-950 dark:text-lavender-50 transition-colors duration-200">
-            {/* Ambient Lavender Glow Orbs */}
+          <div className="relative min-h-screen w-full overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-[#0B0B12] dark:text-slate-100 transition-colors duration-200">
+            {/* Ambient Obsidian-Indigo Studio Glow Orbs */}
             <div className="pointer-events-none fixed inset-0 overflow-hidden">
-              <div className="absolute -left-24 -top-24 h-80 w-80 rounded-full bg-lavender-500/15 blur-3xl dark:bg-lavender-500/15" />
-              <div className="absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-lavender-300/15 blur-3xl dark:bg-lavender-400/10" />
+              <div className="absolute -left-28 -top-28 h-96 w-96 rounded-full bg-indigo-600/12 blur-3xl" />
+              <div className="absolute -bottom-28 -right-28 h-[28rem] w-[28rem] rounded-full bg-purple-600/10 blur-3xl" />
             </div>
 
             {/* Left Sidebar + Right Main Content Layout */}
             <div className="relative z-10 flex min-h-screen flex-col md:flex-row">
               <Navbar />
-              <main className="flex-1 flex flex-col min-w-0 w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-24 md:pb-6">
+              <main className="mx-auto flex w-full max-w-[1600px] min-w-0 flex-1 flex-col px-4 pt-4 pb-24 sm:px-6 sm:pt-6 md:pb-6 lg:px-8">
                 <AppRoutes />
               </main>
             </div>

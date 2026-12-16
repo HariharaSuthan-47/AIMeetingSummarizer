@@ -4,7 +4,7 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
 from app.api.schemas import (
@@ -34,6 +34,81 @@ router = APIRouter(prefix="/api/v1", tags=["Meetings, Audio & Reports"])
 
 # Matroska/WebM Cluster element ID (0x1F43B675) marks where media data begins after the EBML/Tracks header
 _WEBM_CLUSTER_MAGIC = b"\x1f\x43\xb6\x75"
+ALLOWED_MEDIA_EXTENSIONS = {".mp3", ".wav", ".m4a", ".mp4", ".webm"}
+ALLOWED_DOC_EXTENSIONS = {".pdf", ".docx", ".txt"}
+
+
+# =====================================================================
+# Authentication & Ownership Helpers
+# =====================================================================
+
+
+def _verify_supabase_token(token: str) -> str:
+    """Verify a Supabase JWT access token server-side and return the verified user UUID."""
+    client = getattr(storage_service, "client", None) or getattr(storage_service, "supabase", None)
+    if client is None:
+        # Fallback: create a lightweight client from settings if storage_service doesn't expose one
+        from supabase import create_client
+        if not settings.SUPABASE_URL or not settings.SUPABASE_KEY:
+            raise HTTPException(status_code=503, detail="Authentication service is not configured.")
+        client = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
+
+    try:
+        user_resp = client.auth.get_user(token)
+        user = getattr(user_resp, "user", None)
+        if not user or not getattr(user, "id", None):
+            raise HTTPException(status_code=401, detail="Invalid or expired access token.")
+        return str(user.id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"Token verification failed: {exc}")
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid or expired session.")
+
+
+async def get_current_user(authorization: Optional[str] = Header(default=None)) -> str:
+    """Enforce Bearer token authentication on all protected API routes."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header.")
+    token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Empty access token.")
+    return await asyncio.to_thread(_verify_supabase_token, token)
+
+
+def _assert_meeting_owner(meeting_obj, current_user_id: str) -> None:
+    """Block cross-user access when a meeting belongs to a different user."""
+    owner_id = getattr(meeting_obj, "user_id", None)
+    if owner_id is None and isinstance(meeting_obj, dict):
+        owner_id = meeting_obj.get("user_id")
+    if owner_id and str(owner_id) != str(current_user_id):
+        raise HTTPException(status_code=403, detail="You do not have permission to access this meeting.")
+
+
+def _get_owned_meeting(meeting_id: str, current_user_id: str, load_into_memory: bool = False):
+    """Fetch a meeting from memory or storage and verify ownership."""
+    session = session_manager.get_session(meeting_id)
+    if session:
+        _assert_meeting_owner(session, current_user_id)
+        return session
+
+    stored = storage_service.get_meeting(meeting_id)
+    if not stored:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    _assert_meeting_owner(stored, current_user_id)
+
+    if load_into_memory:
+        return session_manager.load_session(stored)
+    return stored
+
+
+def _assert_doc_owner(doc, current_user_id: str) -> None:
+    """Block cross-user access when a document has an assigned owner."""
+    owner_id = getattr(doc, "user_id", None)
+    if owner_id is None and isinstance(doc, dict):
+        owner_id = doc.get("user_id")
+    if owner_id and str(owner_id) != str(current_user_id):
+        raise HTTPException(status_code=403, detail="You do not have permission to access this document.")
 
 
 def _ensure_decodable_webm_chunk(raw_dir: Path, chunk_index: int, content: bytes, raw_path: Path) -> Path:
@@ -45,7 +120,6 @@ def _ensure_decodable_webm_chunk(raw_dir: Path, chunk_index: int, content: bytes
     stream_path = raw_dir / "live_stream.webm"
     header_path = raw_dir / "_webm_header.bin"
 
-    # Append incoming bytes to continuous live stream for fast final merge
     with stream_path.open("ab") as sf_out:
         sf_out.write(content)
 
@@ -56,7 +130,6 @@ def _ensure_decodable_webm_chunk(raw_dir: Path, chunk_index: int, content: bytes
         raw_path.write_bytes(content)
         return raw_path
 
-    # Prepend saved WebM header to headerless chunks 1..N if not already starting with EBML (0x1A45DFA3)
     if header_path.exists() and not content.startswith(b"\x1a\x45\xdf\xa3"):
         raw_path.write_bytes(header_path.read_bytes() + content)
     else:
@@ -80,17 +153,11 @@ def _run_chunk_pipeline(
             apply_noise_reduction=apply_noise_reduction,
         )
 
-        turns = diarization_service.diarize_chunk(
-            wav_path=enhanced_path,
-            meeting_id=meeting_id,
-            chunk_offset=start_offset,
-        )
-
         segments = whisper_service.transcribe_and_align(
             wav_path=enhanced_path,
             chunk_index=chunk_index,
             chunk_offset=start_offset,
-            diarization_turns=turns,
+            diarization_turns=[],
             language=language,
         )
 
@@ -102,8 +169,9 @@ def _run_chunk_pipeline(
                 new_segments=segments,
             )
         )
-        if updated_session:
-            storage_service.save_meeting(updated_session)
+        if updated_session and (chunk_index % 4 == 0):
+            owner_id = getattr(updated_session, "user_id", None)
+            storage_service.save_meeting(updated_session, user_id=owner_id)
 
     except Exception as exc:
         logger.exception(f"Pipeline failed for meeting {meeting_id} chunk {chunk_index}")
@@ -112,13 +180,28 @@ def _run_chunk_pipeline(
         )
 
 
+# =====================================================================
+# Public Health & WebSocket Endpoints
+# =====================================================================
+
+
 @router.get("/health")
 async def health_check():
     return {"status": "healthy", "service": settings.APP_NAME, "version": settings.APP_VERSION}
 
 
 @router.websocket("/ws/meetings/{meeting_id}")
-async def meeting_websocket(websocket: WebSocket, meeting_id: str):
+async def meeting_websocket(websocket: WebSocket, meeting_id: str, token: Optional[str] = None):
+    if not token:
+        await websocket.close(code=4401)
+        return
+    try:
+        user_id = await asyncio.to_thread(_verify_supabase_token, token)
+        _get_owned_meeting(meeting_id, user_id)
+    except HTTPException:
+        await websocket.close(code=4403)
+        return
+
     session_manager.bind_loop(asyncio.get_running_loop())
     await session_manager.register_ws(meeting_id, websocket)
     try:
@@ -130,36 +213,43 @@ async def meeting_websocket(websocket: WebSocket, meeting_id: str):
         session_manager.unregister_ws(meeting_id, websocket)
 
 
+# =====================================================================
+# Meetings Endpoints (Authenticated + Owner-Scoped)
+# =====================================================================
+
+
 @router.post("/meetings")
-async def create_meeting(req: CreateMeetingRequest):
+async def create_meeting(
+    req: CreateMeetingRequest,
+    current_user_id: str = Depends(get_current_user),
+):
     session = session_manager.create_session(
         title=req.title,
         language=req.language,
         enable_noise_reduction=req.enable_noise_reduction,
     )
+    if hasattr(session, "user_id"):
+        session.user_id = current_user_id
     diarization_service.reset_meeting(session.id)
-    storage_service.save_meeting(session)
+    storage_service.save_meeting(session, user_id=current_user_id)
     return session
 
 
 @router.get("/meetings")
-async def list_meetings(search: Optional[str] = None):
-    meetings = storage_service.list_meetings(search=search)
+async def list_meetings(
+    search: Optional[str] = None,
+    current_user_id: str = Depends(get_current_user),
+):
+    meetings = storage_service.list_meetings(search=search, user_id=current_user_id)
     return {"meetings": meetings}
 
 
 @router.get("/meetings/{meeting_id}")
-async def get_meeting(meeting_id: str):
-    session = session_manager.get_session(meeting_id)
-    if session:
-        return session
-    stored = storage_service.get_meeting(meeting_id)
-    if not stored:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    return session_manager.load_session(stored)
-
-
-ALLOWED_MEDIA_EXTENSIONS = {".mp3", ".wav", ".m4a", ".mp4", ".webm"}
+async def get_meeting(
+    meeting_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    return _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
 
 
 @router.post("/meetings/upload-media")
@@ -169,6 +259,7 @@ async def upload_media_file(
     title: str = Form(""),
     language: str = Form("auto"),
     enable_noise_reduction: bool = Form(True),
+    current_user_id: str = Depends(get_current_user),
 ):
     filename = file.filename or "recording"
     suffix = Path(filename).suffix.lower()
@@ -196,7 +287,9 @@ async def upload_media_file(
         source_type="upload",
         original_filename=filename,
     )
-    storage_service.save_meeting(session)
+    if hasattr(session, "user_id"):
+        session.user_id = current_user_id
+    storage_service.save_meeting(session, user_id=current_user_id)
 
     upload_dir = settings.STORAGE_DIR / "uploads" / session.id
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -216,14 +309,15 @@ async def upload_media_file(
 
 
 @router.post("/meetings/{meeting_id}/status")
-async def set_meeting_status(meeting_id: str, status: MeetingStatus):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
+async def set_meeting_status(
+    meeting_id: str,
+    status: MeetingStatus,
+    current_user_id: str = Depends(get_current_user),
+):
+    _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
     updated = await session_manager.update_status(meeting_id, status)
     if updated:
-        storage_service.save_meeting(updated)
+        storage_service.save_meeting(updated, user_id=current_user_id)
     return updated
 
 
@@ -235,13 +329,9 @@ async def upload_audio_chunk(
     chunk_index: int = Form(...),
     start_offset: float = Form(...),
     duration: float = Form(5.0),
+    current_user_id: str = Depends(get_current_user),
 ):
-    session = session_manager.get_session(meeting_id)
-    if not session:
-        stored = storage_service.get_meeting(meeting_id)
-        if not stored:
-            raise HTTPException(status_code=404, detail="Meeting session not found.")
-        session = session_manager.load_session(stored)
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
 
     raw_dir = settings.AUDIO_RAW_DIR / meeting_id
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -251,6 +341,9 @@ async def upload_audio_chunk(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Empty audio chunk received.")
+
+    if len(content) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Audio chunk exceeds 15 MB limit.")
 
     if ext.lower() == ".webm":
         _ensure_decodable_webm_chunk(raw_dir, chunk_index, content, raw_path)
@@ -281,18 +374,18 @@ async def upload_audio_chunk(
     return {
         "status": "accepted",
         "chunk_index": chunk_index,
-        "message": "Chunk queued for enhancement, diarization, and transcription.",
+        "message": "Chunk queued for fast live transcription.",
     }
 
 
 @router.post("/audio/{meeting_id}/chunks/{chunk_index}/retry")
 async def retry_failed_chunk(
-    meeting_id: str, chunk_index: int, background_tasks: BackgroundTasks
+    meeting_id: str,
+    chunk_index: int,
+    background_tasks: BackgroundTasks,
+    current_user_id: str = Depends(get_current_user),
 ):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
 
     chunk = next((c for c in session.chunks if c.chunk_index == chunk_index), None)
     if not chunk or not chunk.raw_path:
@@ -318,10 +411,11 @@ async def retry_failed_chunk(
 
 
 @router.get("/audio/{meeting_id}/original")
-async def download_original_audio(meeting_id: str):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
+async def download_original_audio(
+    meeting_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=False)
 
     if session.combined_raw_audio and Path(session.combined_raw_audio).exists():
         return FileResponse(
@@ -339,7 +433,7 @@ async def download_original_audio(meeting_id: str):
         raise HTTPException(status_code=500, detail="Failed to assemble original audio.")
 
     session.combined_raw_audio = str(combined_raw)
-    storage_service.save_meeting(session)
+    storage_service.save_meeting(session, user_id=current_user_id)
 
     return FileResponse(
         path=str(combined_raw),
@@ -349,10 +443,11 @@ async def download_original_audio(meeting_id: str):
 
 
 @router.get("/audio/{meeting_id}/enhanced")
-async def download_enhanced_audio(meeting_id: str):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
+async def download_enhanced_audio(
+    meeting_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=False)
 
     if session.combined_enhanced_audio and Path(session.combined_enhanced_audio).exists():
         return FileResponse(
@@ -378,7 +473,7 @@ async def download_enhanced_audio(meeting_id: str):
         raise HTTPException(status_code=404, detail="Enhanced audio is not available yet.")
 
     session.combined_enhanced_audio = str(combined_enhanced)
-    storage_service.save_meeting(session)
+    storage_service.save_meeting(session, user_id=current_user_id)
     return FileResponse(
         path=str(combined_enhanced),
         media_type="audio/wav",
@@ -387,11 +482,11 @@ async def download_enhanced_audio(meeting_id: str):
 
 
 @router.post("/meetings/{meeting_id}/stop")
-async def stop_and_finalize_meeting(meeting_id: str):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
+async def stop_and_finalize_meeting(
+    meeting_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
 
     await session_manager.update_status(
         meeting_id,
@@ -400,7 +495,6 @@ async def stop_and_finalize_meeting(meeting_id: str):
         processing_progress=40,
     )
 
-    # Wait up to 15s for any active chunk transcriptions to finish
     for _ in range(30):
         pending = [c for c in session.chunks if c.status == ChunkStatus.PROCESSING]
         if not pending:
@@ -447,30 +541,30 @@ async def stop_and_finalize_meeting(meeting_id: str):
         processing_stage="Completed",
         processing_progress=100,
     )
-    storage_service.save_meeting(session)
+    storage_service.save_meeting(session, user_id=current_user_id)
     return session
 
 
 @router.post("/meetings/{meeting_id}/speakers/rename")
-async def rename_speaker(meeting_id: str, req: RenameSpeakerRequest):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
-
+async def rename_speaker(
+    meeting_id: str,
+    req: RenameSpeakerRequest,
+    current_user_id: str = Depends(get_current_user),
+):
+    _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
     updated = await session_manager.rename_speaker(meeting_id, req.old_name, req.new_name.strip())
     if updated:
-        storage_service.save_meeting(updated)
+        storage_service.save_meeting(updated, user_id=current_user_id)
     return updated
 
 
 @router.post("/meetings/{meeting_id}/bookmarks")
-async def add_bookmark(meeting_id: str, req: AddBookmarkRequest):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
-
+async def add_bookmark(
+    meeting_id: str,
+    req: AddBookmarkRequest,
+    current_user_id: str = Depends(get_current_user),
+):
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
     bm = await session_manager.add_bookmark(
         meeting_id=meeting_id,
         timestamp=req.timestamp,
@@ -478,17 +572,18 @@ async def add_bookmark(meeting_id: str, req: AddBookmarkRequest):
         note=req.note or "",
         segment_type=req.segment_type,
     )
-    storage_service.save_meeting(session)
+    storage_service.save_meeting(session, user_id=current_user_id)
     return bm
 
 
 @router.patch("/meetings/{meeting_id}/transcript/{segment_id}")
-async def edit_transcript_segment(meeting_id: str, segment_id: str, req: EditTranscriptRequest):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
-
+async def edit_transcript_segment(
+    meeting_id: str,
+    segment_id: str,
+    req: EditTranscriptRequest,
+    current_user_id: str = Depends(get_current_user),
+):
+    _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
     updated = await session_manager.edit_segment(
         meeting_id=meeting_id,
         segment_id=segment_id,
@@ -498,29 +593,30 @@ async def edit_transcript_segment(meeting_id: str, segment_id: str, req: EditTra
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Transcript segment not found.")
-    storage_service.save_meeting(updated)
+    storage_service.save_meeting(updated, user_id=current_user_id)
     return updated
 
 
 @router.post("/meetings/{meeting_id}/transcript/trim")
-async def trim_transcript(meeting_id: str, req: TrimTranscriptRequest):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
-
+async def trim_transcript(
+    meeting_id: str,
+    req: TrimTranscriptRequest,
+    current_user_id: str = Depends(get_current_user),
+):
+    _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
     updated = await session_manager.trim_transcript(meeting_id, req.segment_ids_to_remove)
     if updated:
-        storage_service.save_meeting(updated)
+        storage_service.save_meeting(updated, user_id=current_user_id)
     return updated
 
 
 @router.post("/meetings/{meeting_id}/summarize")
-async def generate_meeting_summary(meeting_id: str, force_regenerate: bool = False):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-    session_manager.load_session(session)
+async def generate_meeting_summary(
+    meeting_id: str,
+    force_regenerate: bool = False,
+    current_user_id: str = Depends(get_current_user),
+):
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=True)
 
     if session.summary and not force_regenerate:
         return {"summary": session.summary, "cached": True}
@@ -542,7 +638,7 @@ async def generate_meeting_summary(meeting_id: str, force_regenerate: bool = Fal
             gemini_service.generate_structured_summary, session
         )
         updated = await session_manager.set_summary(meeting_id, summary)
-        storage_service.save_meeting(updated or session)
+        storage_service.save_meeting(updated or session, user_id=current_user_id)
         return {"summary": summary, "cached": False}
     except Exception as exc:
         logger.exception("Gemini summarization failed")
@@ -550,11 +646,11 @@ async def generate_meeting_summary(meeting_id: str, force_regenerate: bool = Fal
 
 
 @router.get("/meetings/{meeting_id}/speaker-analytics")
-async def get_speaker_analytics(meeting_id: str):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
-
+async def get_speaker_analytics(
+    meeting_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=False)
     transcript = [segment.model_dump() for segment in session.transcript]
     return analytics_service.compute_speaker_analytics(
         transcript,
@@ -563,10 +659,11 @@ async def get_speaker_analytics(meeting_id: str):
 
 
 @router.get("/meetings/{meeting_id}/reports/preview")
-async def preview_meeting_report(meeting_id: str):
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
+async def preview_meeting_report(
+    meeting_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=False)
     try:
         return report_service.build_preview_payload(session)
     except ValueError as exc:
@@ -574,14 +671,16 @@ async def preview_meeting_report(meeting_id: str):
 
 
 @router.get("/meetings/{meeting_id}/reports/{fmt}")
-async def download_meeting_report(meeting_id: str, fmt: str):
+async def download_meeting_report(
+    meeting_id: str,
+    fmt: str,
+    current_user_id: str = Depends(get_current_user),
+):
     fmt_clean = fmt.lower().strip()
     if fmt_clean not in ("pdf", "docx", "txt"):
         raise HTTPException(status_code=400, detail="Unsupported report format. Use pdf, docx, or txt.")
 
-    session = session_manager.get_session(meeting_id) or storage_service.get_meeting(meeting_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Meeting not found.")
+    session = _get_owned_meeting(meeting_id, current_user_id, load_into_memory=False)
 
     if not session.summary:
         raise HTTPException(
@@ -616,7 +715,12 @@ async def download_meeting_report(meeting_id: str, fmt: str):
 
 
 @router.delete("/meetings/{meeting_id}")
-async def delete_meeting(meeting_id: str):
+async def delete_meeting(
+    meeting_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    _get_owned_meeting(meeting_id, current_user_id, load_into_memory=False)
+
     deleted = storage_service.delete_meeting(meeting_id)
     session_manager.delete_session(meeting_id)
     diarization_service.reset_meeting(meeting_id)
@@ -652,14 +756,34 @@ def _serialize_doc_meta(doc) -> dict:
 
 
 @router.post("/documents/upload")
-async def upload_document_file(file: UploadFile = File(...)):
+async def upload_document_file(
+    file: UploadFile = File(...),
+    current_user_id: str = Depends(get_current_user),
+):
+    filename = file.filename or "document.txt"
+    suffix = Path(filename).suffix.lower()
+    if suffix not in ALLOWED_DOC_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported document type. Use PDF, DOCX, or TXT.")
+
     content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded document is empty.")
+
+    max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
+    if len(content) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Document exceeds maximum allowed size of {settings.MAX_UPLOAD_MB} MB.",
+        )
+
     try:
         record = await asyncio.to_thread(
             document_service.save_uploaded_file,
-            file.filename or "document.txt",
+            filename,
             content,
         )
+        if hasattr(record, "user_id"):
+            record.user_id = current_user_id
         return {"document": _serialize_doc_meta(record)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -669,26 +793,42 @@ async def upload_document_file(file: UploadFile = File(...)):
 
 
 @router.get("/documents")
-async def list_uploaded_documents(search: Optional[str] = None):
+async def list_uploaded_documents(
+    search: Optional[str] = None,
+    current_user_id: str = Depends(get_current_user),
+):
     docs = await asyncio.to_thread(document_service.list_documents, search)
-    return {"documents": [_serialize_doc_meta(d) for d in docs]}
+    scoped_docs = [
+        d for d in docs
+        if not getattr(d, "user_id", None) or str(getattr(d, "user_id")) == str(current_user_id)
+    ]
+    return {"documents": [_serialize_doc_meta(d) for d in scoped_docs]}
 
 
 @router.get("/documents/{doc_id}")
-async def get_uploaded_document(doc_id: str):
+async def get_uploaded_document(
+    doc_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
     doc = await asyncio.to_thread(document_service.get_document, doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
+    _assert_doc_owner(doc, current_user_id)
     data = _serialize_doc_meta(doc)
     data["extracted_text"] = doc.extracted_text
     return {"document": data}
 
 
 @router.post("/documents/{doc_id}/summarize")
-async def summarize_uploaded_document(doc_id: str, force_regenerate: bool = False):
+async def summarize_uploaded_document(
+    doc_id: str,
+    force_regenerate: bool = False,
+    current_user_id: str = Depends(get_current_user),
+):
     doc = await asyncio.to_thread(document_service.get_document, doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
+    _assert_doc_owner(doc, current_user_id)
 
     if doc.summary and not force_regenerate:
         return {
@@ -713,7 +853,15 @@ async def summarize_uploaded_document(doc_id: str, force_regenerate: bool = Fals
 
 
 @router.delete("/documents/{doc_id}")
-async def delete_uploaded_document(doc_id: str):
+async def delete_uploaded_document(
+    doc_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    doc = await asyncio.to_thread(document_service.get_document, doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    _assert_doc_owner(doc, current_user_id)
+
     deleted = await asyncio.to_thread(document_service.delete_document, doc_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Document not found.")
@@ -721,18 +869,25 @@ async def delete_uploaded_document(doc_id: str):
 
 
 # =====================================================================
-# Calendar Events Endpoints
+# Calendar Events Endpoints (Authenticated + Owner-Scoped)
 # =====================================================================
 
 
 @router.get("/calendar/events")
-async def list_calendar_events(user_id: Optional[str] = None):
-    events = await asyncio.to_thread(storage_service.list_calendar_events, user_id)
+async def list_calendar_events(
+    current_user_id: str = Depends(get_current_user),
+):
+    events = await asyncio.to_thread(storage_service.list_calendar_events, current_user_id)
     return {"events": events}
 
 
 @router.post("/calendar/events")
-async def create_calendar_event(req: CalendarEventCreate):
+async def create_calendar_event(
+    req: CalendarEventCreate,
+    current_user_id: str = Depends(get_current_user),
+):
+    if hasattr(req, "user_id"):
+        req.user_id = current_user_id
     created = await asyncio.to_thread(storage_service.create_calendar_event, req)
     if not created:
         raise HTTPException(status_code=400, detail="Failed to create calendar event.")
@@ -740,7 +895,14 @@ async def create_calendar_event(req: CalendarEventCreate):
 
 
 @router.delete("/calendar/events/{event_id}")
-async def delete_calendar_event(event_id: str):
+async def delete_calendar_event(
+    event_id: str,
+    current_user_id: str = Depends(get_current_user),
+):
+    events = await asyncio.to_thread(storage_service.list_calendar_events, current_user_id)
+    if not any(str(e.get("id")) == str(event_id) for e in (events or [])):
+        raise HTTPException(status_code=404, detail="Calendar event not found.")
+
     deleted = await asyncio.to_thread(storage_service.delete_calendar_event, event_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Calendar event not found.")

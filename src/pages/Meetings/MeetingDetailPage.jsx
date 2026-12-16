@@ -10,12 +10,50 @@ import {
   Eye,
   X,
   Volume2,
+  Loader2,
+  CheckCircle2,
+  Radio,
+  Users,
+  Wand2,
+  AlertCircle,
+  Play,
+  Pause,
+  Mic,
+  RefreshCw,
+  Clock,
+  Globe,
+  ShieldCheck,
 } from "lucide-react";
 import { meetingApi } from "../../services/api";
 import { useMeetingContext } from "../../context/MeetingContext";
 import LiveTranscriptFeed from "../../components/recording/LiveTranscriptFeed";
 import StructuredSummaryView from "../../components/summary/StructuredSummaryView";
-import { formatDate, formatDuration, getSpeakerBadgeClass } from "../../utils/formatters";
+import {
+  formatDate,
+  formatDuration,
+  getSpeakerBadgeClass,
+} from "../../utils/formatters";
+
+const PIPELINE_STEPS = [
+  {
+    id: "transcribe",
+    label: "Speech Transcription",
+    sub: "Extracting spoken words & timestamps",
+    icon: Radio,
+  },
+  {
+    id: "diarize",
+    label: "Speaker Diarization",
+    sub: "Identifying & separating speakers",
+    icon: Users,
+  },
+  {
+    id: "summarize",
+    label: "AI Executive Summary",
+    sub: "Structuring decisions & action items",
+    icon: Wand2,
+  },
+];
 
 export default function MeetingDetailPage() {
   const { meetingId } = useParams();
@@ -39,9 +77,28 @@ export default function MeetingDetailPage() {
   const [loading, setLoading] = useState(!meeting);
   const [error, setError] = useState("");
   const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const autoSummarizedRef = useRef({});
+
+  // Inline Studio Audio Player State
+  const audioRef = useRef(null);
+  const [audioTrack, setAudioTrack] = useState("enhanced"); // "enhanced" | "original"
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+
   const isProcessing = meeting?.status === "Processing";
+  const isBusy = isProcessing || isGenerating;
   const hasTranscript = (meeting?.transcript?.length || 0) > 0;
+  const hasEnhancedAudio = Boolean(meeting?.combined_enhanced_audio);
+
+  useEffect(() => {
+    if (!hasEnhancedAudio) {
+      setAudioTrack("original");
+    } else {
+      setAudioTrack("enhanced");
+    }
+  }, [hasEnhancedAudio, meetingId]);
 
   useEffect(() => {
     let mounted = true;
@@ -78,7 +135,12 @@ export default function MeetingDetailPage() {
     return () => {
       mounted = false;
     };
-  }, [meetingId, fetchMeetingDetail, fetchSpeakerAnalytics, generateMeetingSummary]);
+  }, [
+    meetingId,
+    fetchMeetingDetail,
+    fetchSpeakerAnalytics,
+    generateMeetingSummary,
+  ]);
 
   useEffect(() => {
     if (!isProcessing) return undefined;
@@ -111,7 +173,54 @@ export default function MeetingDetailPage() {
       mounted = false;
       clearInterval(timer);
     };
-  }, [meetingId, isProcessing, fetchMeetingDetail, fetchSpeakerAnalytics, generateMeetingSummary]);
+  }, [
+    meetingId,
+    isProcessing,
+    fetchMeetingDetail,
+    fetchSpeakerAnalytics,
+    generateMeetingSummary,
+  ]);
+
+  const toggleAudioPlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  };
+
+  const handleTrackSwitch = (track) => {
+    if (track === audioTrack) return;
+    const wasPlaying = audioRef.current && !audioRef.current.paused;
+    const savedTime = audioRef.current ? audioRef.current.currentTime : 0;
+    setAudioTrack(track);
+    setTimeout(() => {
+      if (audioRef.current) {
+        audioRef.current.currentTime = savedTime;
+        if (wasPlaying) {
+          audioRef.current.play().catch(() => {});
+        }
+      }
+    }, 50);
+  };
+
+  const handleRefreshSession = async () => {
+    setIsRefreshing(true);
+    setError("");
+    try {
+      const fresh = await fetchMeetingDetail(meetingId, true);
+      await fetchSpeakerAnalytics(meetingId, true).catch(() => {});
+      if (fresh && !fresh.summary && fresh.transcript?.length > 0) {
+        await generateMeetingSummary(meetingId, false);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   const handleGenerateSummary = async (force = false) => {
     setError("");
@@ -152,10 +261,35 @@ export default function MeetingDetailPage() {
     }
   };
 
+  // Compute clean pipeline progress & active step index
+  const rawProgress = Number(meeting?.processing_progress || 0);
+  const displayProgress = isGenerating
+    ? 88
+    : isProcessing
+    ? Math.max(12, Math.min(95, rawProgress || 20))
+    : 100;
+
+  const activeStepIndex = isGenerating
+    ? 2
+    : displayProgress >= 60
+    ? 1
+    : 0;
+
   if (loading) {
     return (
-      <div className="p-10 text-center text-sm text-slate-500">
-        Loading meeting details...
+      <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+        <div className="space-y-3">
+          <div className="h-4 w-28 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
+          <div className="h-8 w-72 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
+          <div className="h-4 w-48 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
+        </div>
+        <div className="h-20 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+        <div className="flex gap-2 border-b border-slate-200/80 pb-3 dark:border-slate-800">
+          <div className="h-10 w-44 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
+          <div className="h-10 w-44 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
+          <div className="h-10 w-44 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
+        </div>
+        <div className="h-64 animate-pulse rounded-3xl border border-slate-200/60 bg-slate-100/60 dark:border-slate-800 dark:bg-slate-900/60" />
       </div>
     );
   }
@@ -164,16 +298,32 @@ export default function MeetingDetailPage() {
     return (
       <div className="p-10 text-center">
         <p className="text-rose-500">{error || "Meeting not found."}</p>
-        <Link to="/meetings" className="mt-4 inline-block text-sm text-indigo-500 underline">
+        <Link
+          to="/meetings"
+          className="mt-4 inline-block text-sm text-indigo-500 underline"
+        >
           Back to Meetings
         </Link>
       </div>
     );
   }
 
+  const activeAudioSrc =
+    audioTrack === "enhanced" && hasEnhancedAudio
+      ? meetingApi.getEnhancedAudioUrl(meeting.id)
+      : meetingApi.getOriginalAudioUrl(meeting.id);
+
+  const effectiveDuration =
+    audioDuration > 0 ? audioDuration : Number(meeting.duration_seconds || 0);
+  const progressPercent =
+    effectiveDuration > 0
+      ? Math.min(100, (currentTime / effectiveDuration) * 100)
+      : 0;
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
-      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+      {/* Top Header */}
+      <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="min-w-0">
           <Link
             to="/meetings"
@@ -182,37 +332,48 @@ export default function MeetingDetailPage() {
             <ArrowLeft className="h-3.5 w-3.5" />
             All Meetings
           </Link>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
+          <div className="mt-2 flex flex-wrap items-center gap-2.5">
             <h1 className="truncate text-2xl font-bold text-slate-900 dark:text-white">
               {meeting.title}
             </h1>
-            <span className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-semibold uppercase text-indigo-600 dark:text-indigo-300">
-              {meeting.source_type === "upload" ? "Uploaded Media" : "Live Recording"}
+            <span className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+              {meeting.source_type === "upload"
+                ? "Uploaded Media"
+                : "Live Recording"}
             </span>
+            {isBusy && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                {isGenerating ? "Summarizing" : "Processing"}
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {formatDate(meeting.created_at)} • Duration: {formatDuration(meeting.duration_seconds)}
-            {meeting.original_filename ? ` • File: ${meeting.original_filename}` : ""}
+            {formatDate(meeting.created_at)}
+            {meeting.original_filename
+              ? ` • File: ${meeting.original_filename}`
+              : ""}
           </p>
         </div>
 
+        {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2">
           <a
             href={meetingApi.getOriginalAudioUrl(meeting.id)}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <Download className="h-3.5 w-3.5 text-indigo-500" />
             Original WAV
           </a>
 
-          {meeting.combined_enhanced_audio && (
+          {hasEnhancedAudio && (
             <a
               href={meetingApi.getEnhancedAudioUrl(meeting.id)}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
             >
               <Volume2 className="h-3.5 w-3.5" />
               Enhanced WAV
@@ -223,49 +384,238 @@ export default function MeetingDetailPage() {
             <button
               type="button"
               onClick={() => setShowPreviewModal(true)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               <Eye className="h-3.5 w-3.5 text-indigo-500" />
               Preview Report
             </button>
           )}
 
-          {!meeting.summary && (
+          {!meeting.summary && hasTranscript && (
             <button
               type="button"
               onClick={() => handleGenerateSummary(false)}
-              disabled={isGenerating || isProcessing || !hasTranscript}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              disabled={isGenerating || isProcessing}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-indigo-600/25 transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              {isProcessing
-                ? "Processing Audio..."
-                : isGenerating
-                ? "Summarizing..."
-                : "Generate AI Summary"}
+              {isBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {isGenerating ? "Generating Summary..." : "Generate AI Summary"}
             </button>
           )}
         </div>
       </div>
 
-      {isProcessing && (
-        <div className="mb-5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3.5 text-sm text-indigo-700 dark:text-indigo-200">
-          <div className="flex items-center justify-between gap-2 font-medium">
-            <span>{meeting.processing_stage || "Transcribing & diarizing audio..."}</span>
-            <span>{meeting.processing_progress || 10}%</span>
+      {/* Inline Studio Audio Player & Compact Metadata Strip */}
+      <div className="mb-6 rounded-2xl border border-slate-200/80 bg-white/75 p-4 shadow-sm backdrop-blur-xl dark:border-slate-800/90 dark:bg-slate-900/75">
+        <audio
+          ref={audioRef}
+          src={activeAudioSrc}
+          preload="metadata"
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) =>
+            setAudioDuration(e.currentTarget.duration || 0)
+          }
+        />
+
+        <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+          {/* Play/Pause + Interactive Scrubber */}
+          <div className="flex flex-1 items-center gap-3">
+            <button
+              type="button"
+              onClick={toggleAudioPlay}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-md shadow-indigo-600/25 transition hover:bg-indigo-500 active:scale-95"
+              title={isPlaying ? "Pause audio" : "Play recording"}
+            >
+              {isPlaying ? (
+                <Pause className="h-4 w-4 fill-current" />
+              ) : (
+                <Play className="ml-0.5 h-4 w-4 fill-current" />
+              )}
+            </button>
+
+            <div className="flex flex-1 flex-col gap-1">
+              <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                <span>{formatDuration(currentTime)}</span>
+                <span className="font-sans text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {audioTrack === "enhanced" && hasEnhancedAudio
+                    ? "AI Denoised Master Track"
+                    : "Original Captured Track"}
+                </span>
+                <span>{formatDuration(effectiveDuration)}</span>
+              </div>
+
+              <input
+                type="range"
+                min={0}
+                max={effectiveDuration || 1}
+                step={0.1}
+                value={currentTime}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setCurrentTime(next);
+                  if (audioRef.current) {
+                    audioRef.current.currentTime = next;
+                  }
+                }}
+                style={{
+                  background: `linear-gradient(to right, #6366f1 ${progressPercent}%, rgba(148,163,184,0.25) ${progressPercent}%)`,
+                }}
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-full accent-indigo-500"
+              />
+            </div>
           </div>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-300 dark:bg-slate-800">
+
+          {/* Track Toggle + Quick Metadata Pills */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-3 dark:border-slate-800 lg:border-t-0 lg:pt-0">
+            {hasEnhancedAudio && (
+              <div className="inline-flex rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/80">
+                <button
+                  type="button"
+                  onClick={() => handleTrackSwitch("enhanced")}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    audioTrack === "enhanced"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+                  }`}
+                >
+                  Enhanced
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTrackSwitch("original")}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    audioTrack === "original"
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+                  }`}
+                >
+                  Original
+                </button>
+              </div>
+            )}
+
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-slate-100/60 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+              <Clock className="h-3 w-3 text-indigo-400" />
+              {formatDuration(meeting.duration_seconds)}
+            </span>
+
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 bg-slate-100/60 px-2.5 py-1 text-[11px] font-medium uppercase text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+              <Globe className="h-3 w-3 text-indigo-400" />
+              {meeting.language || "auto"}
+            </span>
+
+            {hasEnhancedAudio && (
+              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <ShieldCheck className="h-3 w-3" />
+                Denoised
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Clean Unified AI Processing Pipeline Card */}
+      {isBusy && (
+        <div className="relative mb-6 overflow-hidden rounded-3xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950/70 via-slate-900/90 to-slate-950 p-5 shadow-xl shadow-indigo-950/20 sm:p-6">
+          <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-indigo-500/15 blur-3xl" />
+
+          <div className="relative z-10 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-indigo-400/30 bg-indigo-500/15 text-indigo-300">
+                <Loader2 className="h-5 w-5 animate-spin" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-white sm:text-base">
+                  {isGenerating
+                    ? "Synthesizing AI Executive Summary..."
+                    : meeting.processing_stage ||
+                      "Processing Recording & Transcript..."}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Please wait a moment — your structured notes will appear
+                  automatically.
+                </p>
+              </div>
+            </div>
+
+            <span className="self-start rounded-full border border-indigo-500/35 bg-indigo-500/15 px-3 py-1 font-mono text-xs font-bold text-indigo-300 sm:self-center">
+              {displayProgress}%
+            </span>
+          </div>
+
+          {/* Smooth Progress Bar */}
+          <div className="relative z-10 mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
             <div
-              className="h-full bg-indigo-600 transition-all duration-300"
-              style={{ width: `${meeting.processing_progress || 10}%` }}
+              className="h-full rounded-full bg-gradient-to-r from-indigo-500 via-purple-500 to-indigo-400 transition-all duration-500"
+              style={{ width: `${displayProgress}%` }}
             />
+          </div>
+
+          {/* 3-Step Visual Pipeline */}
+          <div className="relative z-10 mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {PIPELINE_STEPS.map((step, index) => {
+              const StepIcon = step.icon;
+              const isCompleted = index < activeStepIndex;
+              const isCurrent = index === activeStepIndex;
+
+              return (
+                <div
+                  key={step.id}
+                  className={`flex items-center gap-3 rounded-2xl border px-3.5 py-2.5 transition-all ${
+                    isCurrent
+                      ? "border-indigo-400/50 bg-indigo-500/15 text-white"
+                      : isCompleted
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                      : "border-white/5 bg-slate-950/50 text-slate-500"
+                  }`}
+                >
+                  <div
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${
+                      isCurrent
+                        ? "bg-indigo-500/25 text-indigo-300"
+                        : isCompleted
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : "bg-slate-900 text-slate-600"
+                    }`}
+                  >
+                    {isCompleted ? (
+                      <CheckCircle2 className="h-4 w-4" />
+                    ) : isCurrent ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <StepIcon className="h-3.5 w-3.5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold">
+                      {step.label}
+                    </p>
+                    <p className="truncate text-[10px] opacity-75">
+                      {isCompleted
+                        ? "Completed"
+                        : isCurrent
+                        ? "In progress..."
+                        : step.sub}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
       {error && (
-        <div className="mb-5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-200">
-          {error}
+        <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs font-medium text-rose-700 dark:text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
+          <span>{error}</span>
         </div>
       )}
 
@@ -314,17 +664,76 @@ export default function MeetingDetailPage() {
         </button>
       </div>
 
+      {/* Tab Content */}
       {activeTab === "summary" ? (
-        <StructuredSummaryView
-          meetingId={meeting.id}
-          summary={meeting.summary}
-          onRegenerate={handleGenerateSummary}
-          isGenerating={isGenerating}
-          isProcessing={isProcessing}
-          processingStage={meeting.processing_stage}
-          processingProgress={meeting.processing_progress}
-          hasTranscript={hasTranscript}
-        />
+        isBusy && !meeting.summary ? (
+          /* Clean Skeleton Shimmer while Processing/Summarizing */
+          <div className="space-y-4">
+            <div className="rounded-3xl border border-slate-200/60 bg-white/50 p-6 dark:border-slate-800 dark:bg-slate-900/50">
+              <div className="h-5 w-44 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
+              <div className="mt-4 space-y-2.5">
+                <div className="h-3.5 w-full animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-3.5 w-11/12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-3.5 w-4/5 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="h-40 animate-pulse rounded-3xl border border-slate-200/60 bg-white/50 dark:border-slate-800 dark:bg-slate-900/50" />
+              <div className="h-40 animate-pulse rounded-3xl border border-slate-200/60 bg-white/50 dark:border-slate-800 dark:bg-slate-900/50" />
+            </div>
+          </div>
+        ) : !meeting.summary && !hasTranscript ? (
+          /* Smart Empty-State Recovery Card when 0 speech segments were captured */
+          <div className="relative overflow-hidden rounded-3xl border border-indigo-500/20 bg-gradient-to-b from-slate-900/80 to-slate-950/90 p-8 text-center shadow-lg">
+            <div className="pointer-events-none absolute left-1/2 top-0 h-32 w-64 -translate-x-1/2 rounded-full bg-indigo-500/15 blur-3xl" />
+
+            <div className="relative z-10 mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-400/30 bg-indigo-500/15 text-indigo-300">
+              <Sparkles className="h-6 w-6" />
+            </div>
+
+            <h2 className="relative z-10 mt-4 text-lg font-bold text-white">
+              No Spoken Speech Detected in Recording
+            </h2>
+            <p className="relative z-10 mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+              This recording ({formatDuration(meeting.duration_seconds)}) did
+              not contain detectable speech segments, or the microphone input was
+              muted. Use the player above to verify the audio track.
+            </p>
+
+            <div className="relative z-10 mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleRefreshSession}
+                disabled={isRefreshing}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/15 bg-slate-800/90 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+                />
+                {isRefreshing ? "Checking..." : "Refresh Transcript"}
+              </button>
+
+              <Link
+                to="/record"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-600/25 transition hover:bg-indigo-500"
+              >
+                <Mic className="h-3.5 w-3.5" />
+                Record New Session
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <StructuredSummaryView
+            meetingId={meeting.id}
+            summary={meeting.summary}
+            onRegenerate={handleGenerateSummary}
+            isGenerating={isGenerating}
+            isProcessing={isProcessing}
+            processingStage={meeting.processing_stage}
+            processingProgress={meeting.processing_progress}
+            hasTranscript={hasTranscript}
+          />
+        )
       ) : activeTab === "transcript" ? (
         <LiveTranscriptFeed
           transcript={meeting.transcript || []}
@@ -352,7 +761,8 @@ export default function MeetingDetailPage() {
                   Executive Report Preview
                 </h2>
                 <p className="text-xs text-slate-500">
-                  {meeting.summary.meeting_title} • {meeting.summary.meeting_date}
+                  {meeting.summary.meeting_title} •{" "}
+                  {meeting.summary.meeting_date}
                 </p>
               </div>
               <button
@@ -366,16 +776,22 @@ export default function MeetingDetailPage() {
 
             <div className="space-y-4 overflow-y-auto p-5 text-sm text-slate-700 dark:text-slate-200">
               <div className="rounded-xl bg-slate-100/80 p-3 text-xs dark:bg-slate-950/80">
-                <strong>Duration:</strong> {meeting.summary.meeting_duration} &nbsp;|&nbsp;{" "}
-                <strong>Participants:</strong>{" "}
+                <strong>Duration:</strong> {meeting.summary.meeting_duration}{" "}
+                &nbsp;|&nbsp; <strong>Participants:</strong>{" "}
                 {(meeting.summary.participants || []).join(", ")}
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-white">1. Meeting Overview</h3>
-                <p className="mt-1 leading-relaxed">{meeting.summary.meeting_overview}</p>
+                <h3 className="font-bold text-slate-900 dark:text-white">
+                  1. Meeting Overview
+                </h3>
+                <p className="mt-1 leading-relaxed">
+                  {meeting.summary.meeting_overview}
+                </p>
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-white">2. Decisions Made</h3>
+                <h3 className="font-bold text-slate-900 dark:text-white">
+                  2. Decisions Made
+                </h3>
                 <ul className="mt-1 list-disc space-y-1 pl-5">
                   {(meeting.summary.decisions_made || []).map((d, i) => (
                     <li key={i}>{d}</li>
@@ -383,7 +799,9 @@ export default function MeetingDetailPage() {
                 </ul>
               </div>
               <div>
-                <h3 className="font-bold text-slate-900 dark:text-white">3. Action Items</h3>
+                <h3 className="font-bold text-slate-900 dark:text-white">
+                  3. Action Items
+                </h3>
                 <ul className="mt-1 list-disc space-y-1 pl-5">
                   {(meeting.summary.action_items || []).map((a, i) => (
                     <li key={i}>
@@ -396,7 +814,9 @@ export default function MeetingDetailPage() {
                 <h3 className="font-bold text-slate-900 dark:text-white">
                   4. Final Meeting Summary
                 </h3>
-                <p className="mt-1 leading-relaxed">{meeting.summary.final_meeting_summary}</p>
+                <p className="mt-1 leading-relaxed">
+                  {meeting.summary.final_meeting_summary}
+                </p>
               </div>
             </div>
 
@@ -440,11 +860,13 @@ function SpeakerAnalyticsPanel({ analytics, detectedSpeakers }) {
               Speaker Speaking Duration Breakdown
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Non-overlapping merged speaking time across {analytics.speakers.length} speaker(s)
+              Non-overlapping merged speaking time across{" "}
+              {analytics.speakers.length} speaker(s)
             </p>
           </div>
           <span className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
-            Total Active Speech: {formatDuration(analytics.total_detected_speaking_seconds)}
+            Total Active Speech:{" "}
+            {formatDuration(analytics.total_detected_speaking_seconds)}
           </span>
         </div>
 
@@ -464,7 +886,8 @@ function SpeakerAnalyticsPanel({ analytics, detectedSpeakers }) {
                   {spk.speaker}
                 </span>
                 <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  {formatDuration(spk.total_duration_seconds)} ({spk.total_duration_minutes} min) •{" "}
+                  {formatDuration(spk.total_duration_seconds)} (
+                  {spk.total_duration_minutes} min) •{" "}
                   <span className="text-indigo-600 dark:text-indigo-400">
                     {spk.percentage_of_speaking_time}%
                   </span>
@@ -474,15 +897,17 @@ function SpeakerAnalyticsPanel({ analytics, detectedSpeakers }) {
               <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all"
-                  style={{ width: `${Math.min(100, spk.percentage_of_speaking_time)}%` }}
+                  style={{
+                    width: `${Math.min(100, spk.percentage_of_speaking_time)}%`,
+                  }}
                 />
               </div>
 
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                 <span>Segments: {spk.segment_count}</span>
                 <span>
-                  First spoke: {formatDuration(spk.first_appearance)} • Last spoke:{" "}
-                  {formatDuration(spk.last_appearance)}
+                  First spoke: {formatDuration(spk.first_appearance)} • Last
+                  spoke: {formatDuration(spk.last_appearance)}
                 </span>
               </div>
             </div>

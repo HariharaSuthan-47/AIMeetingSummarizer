@@ -9,7 +9,10 @@ function getSupportedAudioMimeType() {
     "audio/mp4",
   ];
   for (const type of candidates) {
-    if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(type)) {
+    if (
+      typeof MediaRecorder !== "undefined" &&
+      MediaRecorder.isTypeSupported(type)
+    ) {
       return type;
     }
   }
@@ -70,12 +73,17 @@ export function useAudioRecorder({
 
   const stopHardware = useCallback(() => {
     clearTimers();
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      try {
-        recorderRef.current.stop();
-      } catch {
-        // Ignore if already inactive
+    if (recorderRef.current) {
+      // Prevent final trailing chunk upload when discarding/stopping hardware directly
+      recorderRef.current.ondataavailable = null;
+      if (recorderRef.current.state !== "inactive") {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // Ignore if already inactive
+        }
       }
+      recorderRef.current = null;
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
@@ -88,6 +96,7 @@ export function useAudioRecorder({
     setIsRecording(false);
     setIsPaused(false);
     setAudioLevel(0);
+    setMicStatus("idle");
   }, [clearTimers]);
 
   useEffect(() => {
@@ -133,7 +142,8 @@ export function useAudioRecorder({
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setMicStatus("error");
-        if (onError) onError("Microphone API unavailable. Use localhost or HTTPS.");
+        if (onError)
+          onError("Microphone API unavailable. Use localhost or HTTPS.");
         return;
       }
 
@@ -154,9 +164,10 @@ export function useAudioRecorder({
 
         streamRef.current = stream;
 
-        // Live Audio Level Meter (throttled to 120ms so UI stays smooth with zero flicker)
+        // Throttled to 220ms + state deduplication to avoid excessive context re-renders
         try {
-          const AudioContextCls = window.AudioContext || window.webkitAudioContext;
+          const AudioContextCls =
+            window.AudioContext || window.webkitAudioContext;
           if (AudioContextCls) {
             const audioCtx = new AudioContextCls();
             if (audioCtx.state === "suspended") {
@@ -165,23 +176,31 @@ export function useAudioRecorder({
             audioCtxRef.current = audioCtx;
             const source = audioCtx.createMediaStreamSource(stream);
             const analyser = audioCtx.createAnalyser();
-            analyser.fftSize = 256;
+            analyser.fftSize = 128;
             source.connect(analyser);
 
             const dataArray = new Uint8Array(analyser.frequencyBinCount);
             meterIntervalRef.current = setInterval(() => {
               analyser.getByteFrequencyData(dataArray);
-              const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
-              setAudioLevel(Math.min(100, Math.round((avg / 128) * 100)));
-            }, 120);
+              let sum = 0;
+              for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+              const avg = sum / dataArray.length;
+              const nextLevel = Math.min(100, Math.round((avg / 128) * 100));
+              setAudioLevel((prev) =>
+                Math.abs(prev - nextLevel) < 3 ? prev : nextLevel
+              );
+            }, 220);
           }
         } catch {
-          // Audio level meter is optional; never block recording if AudioContext fails
+          // Audio level meter is optional
         }
 
         const mimeType = getSupportedAudioMimeType();
         const recorder = mimeType
-          ? new MediaRecorder(stream, { mimeType })
+          ? new MediaRecorder(stream, {
+              mimeType,
+              audioBitsPerSecond: 64000, // Compact 64kbps Opus for fast chunk uploads
+            })
           : new MediaRecorder(stream);
 
         recorder.ondataavailable = (event) => {
@@ -193,7 +212,8 @@ export function useAudioRecorder({
 
         recorder.onerror = (event) => {
           setMicStatus("error");
-          if (onError) onError(event?.error?.message || "Microphone recording error.");
+          if (onError)
+            onError(event?.error?.message || "Microphone recording error.");
           stopHardware();
         };
 
@@ -255,6 +275,7 @@ export function useAudioRecorder({
       rec.onstop = () => resolve();
       rec.stop();
     });
+    recorderRef.current = null;
 
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
@@ -276,6 +297,15 @@ export function useAudioRecorder({
     if (!targetId) return null;
     return await meetingApi.stopMeeting(targetId);
   }, [clearTimers]);
+
+  const cancelRecording = useCallback(() => {
+    activeMeetingIdRef.current = null;
+    stopHardware();
+    setElapsedSeconds(0);
+    setUploadingCount(0);
+    chunkIndexRef.current = 0;
+    uploadQueueRef.current = [];
+  }, [stopHardware]);
 
   const resetTimer = useCallback(() => {
     clearTimers();
@@ -301,6 +331,7 @@ export function useAudioRecorder({
     pauseRecording,
     resumeRecording,
     stopRecording,
+    cancelRecording,
     resetTimer,
   };
 }

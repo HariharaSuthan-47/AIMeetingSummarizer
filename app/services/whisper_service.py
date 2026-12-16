@@ -71,7 +71,7 @@ class WhisperService:
 
     @staticmethod
     def _prepare_clean_audio(wav_path: Path) -> tuple[np.ndarray, int, float, bytes]:
-        """Normalizes audio to 16kHz mono float32 and returns compact FLAC bytes."""
+        """Normalizes audio to 16kHz mono float32, skips pure silence, and returns compact FLAC bytes."""
         audio, sr = sf.read(str(wav_path), dtype="float32")
         if audio.ndim > 1:
             audio = np.mean(audio, axis=1)
@@ -82,8 +82,13 @@ class WhisperService:
             audio = librosa.resample(audio, orig_sr=sr, target_sr=16000)
             sr = 16000
 
-        # Peak-normalize quiet WhatsApp / mic recordings so soft Tamil syllables aren't dropped
+        # Fast Silence Gate: skip API/Whisper calls completely on silent 5s chunks
+        rms = float(np.sqrt(np.mean(np.square(audio))))
         peak = float(np.max(np.abs(audio)))
+        if peak < 0.005 or rms < 0.0015:
+            return np.array([], dtype=np.float32), 16000, 0.0, b""
+
+        # Peak-normalize quiet mic recordings so soft Tamil syllables aren't dropped
         if 1e-4 < peak < 0.85:
             audio = audio * (0.9 / peak)
 
@@ -99,23 +104,20 @@ class WhisperService:
         chunk_offset: float, duration_sec: float, turns: List[DiarizationTurn]
     ) -> str:
         if not turns:
-            return "No pre-computed speaker timeline; identify distinct voices as Speaker 1, Speaker 2, etc."
+            return "Label distinct voices as Speaker 1, Speaker 2, etc."
 
         chunk_end = chunk_offset + duration_sec
         relevant = [
             t for t in turns if t.end > chunk_offset and t.start < chunk_end
         ]
         if not relevant:
-            return "No pre-computed speaker timeline; identify distinct voices as Speaker 1, Speaker 2, etc."
+            return "Label distinct voices as Speaker 1, Speaker 2, etc."
 
         lines = [
-            f"- {max(0.0, round(t.start - chunk_offset, 2))}s to {min(duration_sec, round(t.end - chunk_offset, 2))}s: {t.speaker}"
-            for t in relevant[:40]
+            f"{max(0.0, round(t.start - chunk_offset, 2))}-{min(duration_sec, round(t.end - chunk_offset, 2))}s: {t.speaker}"
+            for t in relevant[:25]
         ]
-        return (
-            "Acoustic diarization reference timeline for this clip (use these consistent speaker IDs when voices match):\n"
-            + "\n".join(lines)
-        )
+        return "Reference speakers: " + "; ".join(lines)
 
     def _transcribe_with_gemini_audio(
         self,
@@ -135,27 +137,33 @@ class WhisperService:
 
             normalized_lang = (language or "").strip().lower()
             if normalized_lang in ("", "auto", "all", "tanglish"):
-                lang_hint = (
-                    "Detect spoken languages automatically (especially Tamil, English, and Tanglish code-switching). "
-                    "Write Tamil words in natural Tamil script or clean Tanglish matching how it was spoken, and keep English technical/business words in English."
-                )
+                lang_hint = "Languages: Tamil, English, Tanglish (write Tamil in Tamil script/clean Tanglish, keep English technical words in English)."
             else:
-                lang_hint = f"Primary language hint: '{normalized_lang}' (preserve English/Tanglish terms naturally)."
+                lang_hint = f"Primary language: '{normalized_lang}'."
 
             diarization_hint = self._build_diarization_hint(
                 chunk_offset, duration_sec, diarization_turns
             )
 
-            prompt = f"""You are a verbatim multilingual meeting transcription and speaker diarization engine.
-Transcribe the attached {duration_sec:.2f}-second audio clip accurately into timestamped speaker turns.
+            prompt = (
+                f"Transcribe this {duration_sec:.2f}s audio clip verbatim into timestamped speaker turns. "
+                f"{lang_hint} {diarization_hint} "
+                f"If silent/noise only, return []. Keep timestamps within 0.0-{duration_sec:.2f}s. No repeated syllables."
+            )
 
-STRICT RULES:
-1. {lang_hint}
-2. Transcribe ONLY actual speech present in the audio. If there is only silence, noise, or music with no speech, return an empty list `[]`.
-3. Never repeat characters/syllables (e.g., no 'ங்ககக...') and never guess words when silent.
-4. Keep `start_sec` and `end_sec` strictly within `0.0` and `{duration_sec:.2f}` in chronological order.
-5. {diarization_hint}
-6. Return strictly valid JSON matching the required schema."""
+            # Disable thinking overhead on Flash models for low-latency live chunks
+            gen_config = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=_AudioTranscriptSchema,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                    disable=True
+                ),
+                temperature=0.1,
+            )
+            try:
+                gen_config.thinking_config = types.ThinkingConfig(thinking_budget=0)
+            except Exception:
+                pass
 
             for model_name in models:
                 for client in clients:
@@ -168,14 +176,7 @@ STRICT RULES:
                                 ),
                                 prompt,
                             ],
-                            config=types.GenerateContentConfig(
-                                response_mime_type="application/json",
-                                response_schema=_AudioTranscriptSchema,
-                                automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                                    disable=True
-                                ),
-                                temperature=0.1,
-                            ),
+                            config=gen_config,
                         )
                         if not response.text:
                             continue
@@ -191,15 +192,27 @@ STRICT RULES:
                                 continue
                             prev_txt = txt
 
-                            rel_start = max(0.0, min(duration_sec, float(item.get("start_sec", 0.0))))
-                            rel_end = max(rel_start + 0.1, min(duration_sec, float(item.get("end_sec", rel_start + 0.5))))
+                            rel_start = max(
+                                0.0, min(duration_sec, float(item.get("start_sec", 0.0)))
+                            )
+                            rel_end = max(
+                                rel_start + 0.1,
+                                min(
+                                    duration_sec,
+                                    float(item.get("end_sec", rel_start + 0.5)),
+                                ),
+                            )
 
                             abs_start = round(chunk_offset + rel_start, 2)
                             abs_end = round(chunk_offset + rel_end, 2)
 
                             raw_spk = (item.get("speaker") or "").strip()
-                            spk = raw_spk if raw_spk else self._align_speaker(
-                                abs_start, abs_end, diarization_turns
+                            spk = (
+                                raw_spk
+                                if raw_spk
+                                else self._align_speaker(
+                                    abs_start, abs_end, diarization_turns
+                                )
                             )
 
                             results.append(
@@ -229,7 +242,9 @@ STRICT RULES:
                             exc,
                         )
         except Exception as exc:
-            logger.warning("Gemini audio pipeline unavailable, falling back to Whisper: %s", exc)
+            logger.warning(
+                "Gemini audio pipeline unavailable, falling back to Whisper: %s", exc
+            )
         return None
 
     def transcribe_and_align(
@@ -256,18 +271,20 @@ STRICT RULES:
         if gemini_segments is not None:
             return gemini_segments
 
-        # 2. Offline Fallback: Local Faster-Whisper (fast beam_size=2 + 4 CPU threads)
+        # 2. Offline Fallback: Local Faster-Whisper (fast beam_size=1 + 4 CPU threads)
         model = self._get_model()
         normalized = (language or "").strip().lower()
-        lang_arg = None if normalized in ("", "auto", "all", "tanglish") else normalized
+        lang_arg = (
+            None if normalized in ("", "auto", "all", "tanglish") else normalized
+        )
 
         segments_gen, info = model.transcribe(
             audio,
             language=lang_arg,
             task="transcribe",
-            beam_size=2,
+            beam_size=1,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 400},
+            vad_parameters={"min_silence_duration_ms": 350},
             condition_on_previous_text=False,
             compression_ratio_threshold=2.2,
             no_speech_threshold=0.6,

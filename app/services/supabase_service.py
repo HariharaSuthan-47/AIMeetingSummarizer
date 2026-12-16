@@ -20,6 +20,7 @@ class StorageService:
     def __init__(self):
         self._file_lock = threading.Lock()
         self.supabase = None
+        self._ensured_users: set[str] = set()
         self._default_user_id: Optional[str] = os.getenv("SUPABASE_DEFAULT_USER_ID") or None
         if settings.SUPABASE_URL.strip() and settings.SUPABASE_KEY.strip():
             try:
@@ -39,7 +40,48 @@ class StorageService:
     def client(self):
         return self.supabase
 
-    def _resolve_user_id(self) -> Optional[str]:
+    def _ensure_public_user(self, user_id: str) -> None:
+        """Ensures a matching row exists in public.users to satisfy meetings_user_id_fkey."""
+        if not self.supabase or not user_id or user_id in self._ensured_users:
+            return
+        try:
+            existing = (
+                self.supabase.table("users")
+                .select("id")
+                .eq("id", user_id)
+                .limit(1)
+                .execute()
+            )
+            if existing.data:
+                self._ensured_users.add(user_id)
+                return
+
+            email = f"{user_id[:8]}@meetmind.local"
+            full_name = "MeetMind User"
+            try:
+                auth_res = self.supabase.auth.admin.get_user_by_id(user_id)
+                auth_user = getattr(auth_res, "user", None)
+                if auth_user:
+                    email = getattr(auth_user, "email", None) or email
+                    meta = getattr(auth_user, "user_metadata", None) or {}
+                    full_name = (
+                        meta.get("full_name")
+                        or meta.get("name")
+                        or email.split("@")[0]
+                    )
+            except Exception:
+                pass
+
+            self.supabase.table("users").upsert(
+                {"id": user_id, "email": email, "full_name": full_name}
+            ).execute()
+            self._ensured_users.add(user_id)
+        except Exception as e:
+            logger.debug(f"Could not auto-provision public.users row for {user_id}: {e}")
+
+    def _resolve_user_id(self, user_id: Optional[str] = None) -> Optional[str]:
+        if user_id and user_id not in ("default", "anonymous", ""):
+            return user_id
         if self._default_user_id:
             return self._default_user_id
         if not self.supabase:
@@ -68,9 +110,14 @@ class StorageService:
     def _record_from_supabase_row(row: dict[str, Any]) -> Optional[MeetingRecord]:
         analytics = row.get("analytics")
         if isinstance(analytics, dict) and isinstance(analytics.get("meeting_record"), dict):
-            return MeetingRecord(**analytics["meeting_record"])
+            rec = MeetingRecord(**analytics["meeting_record"])
+            if row.get("user_id") and not getattr(rec, "user_id", None):
+                try:
+                    rec.user_id = str(row["user_id"])
+                except Exception:
+                    pass
+            return rec
 
-        # Fallback for legacy relational rows without analytics.meeting_record
         if not row.get("id") or not row.get("title"):
             return None
 
@@ -101,6 +148,7 @@ class StorageService:
         created_at = str(row.get("created_at") or "")
         return MeetingRecord(
             id=str(row["id"]),
+            user_id=str(row["user_id"]) if row.get("user_id") else None,
             title=str(row["title"]),
             created_at=created_at,
             updated_at=created_at,
@@ -141,22 +189,34 @@ class StorageService:
         except Exception as e:
             logger.warning(f"Supabase transcript_segments sync skipped: {e}")
 
-    def save_meeting(self, meeting: MeetingRecord) -> MeetingRecord:
+    def save_meeting(
+        self, meeting: MeetingRecord, user_id: Optional[str] = None
+    ) -> MeetingRecord:
+        resolved_user = self._resolve_user_id(
+            user_id or getattr(meeting, "user_id", None)
+        )
         payload = meeting.model_dump()
+        if resolved_user:
+            payload["user_id"] = resolved_user
+
         with self._file_lock:
             db = self._read_local()
+            existing_owner = (db.get(meeting.id) or {}).get("user_id")
+            if existing_owner and not user_id:
+                resolved_user = existing_owner
+                payload["user_id"] = existing_owner
             db[meeting.id] = payload
             self._write_local(db)
 
         if self.supabase:
-            user_id = self._resolve_user_id()
-            if not user_id:
+            if not resolved_user:
                 logger.warning("Supabase meeting sync skipped: no auth user available for user_id FK.")
                 return meeting
             try:
+                self._ensure_public_user(resolved_user)
                 row = {
                     "id": meeting.id,
-                    "user_id": user_id,
+                    "user_id": resolved_user,
                     "title": meeting.title,
                     "language": meeting.language,
                     "duration_seconds": meeting.duration_seconds,
@@ -177,18 +237,23 @@ class StorageService:
                 }
                 self.supabase.table("meetings").upsert(row).execute()
                 if meeting.status in (MeetingStatus.COMPLETED, MeetingStatus.FAILED) or meeting.transcript:
-                    self._sync_transcript_segments(meeting, user_id)
+                    self._sync_transcript_segments(meeting, resolved_user)
             except Exception as e:
                 logger.warning(f"Supabase upsert failed (saved locally): {e}")
 
         return meeting
 
-    def list_meetings(self, search: Optional[str] = None) -> List[MeetingRecord]:
+    def list_meetings(
+        self, search: Optional[str] = None, user_id: Optional[str] = None
+    ) -> List[MeetingRecord]:
         records_by_id: dict[str, MeetingRecord] = {}
+        filter_uid = user_id if (user_id and user_id not in ("default", "anonymous", "")) else None
 
         with self._file_lock:
             db = self._read_local()
         for item in db.values():
+            if filter_uid and str(item.get("user_id") or "") != str(filter_uid):
+                continue
             try:
                 rec = MeetingRecord(**item)
                 records_by_id[rec.id] = rec
@@ -197,16 +262,18 @@ class StorageService:
 
         if self.supabase:
             try:
-                res = (
+                query = (
                     self.supabase.table("meetings")
                     .select(
-                        "id, title, language, duration_seconds, audio_storage_path, "
+                        "id, user_id, title, language, duration_seconds, audio_storage_path, "
                         "audio_enhanced, status, short_summary, detailed_summary, "
                         "key_points, analytics, created_at"
                     )
                     .order("created_at", desc=True)
-                    .execute()
                 )
+                if filter_uid:
+                    query = query.eq("user_id", filter_uid)
+                res = query.execute()
                 for row in res.data or []:
                     try:
                         rec = self._record_from_supabase_row(row)
@@ -232,7 +299,7 @@ class StorageService:
                 res = (
                     self.supabase.table("meetings")
                     .select(
-                        "id, title, language, duration_seconds, audio_storage_path, "
+                        "id, user_id, title, language, duration_seconds, audio_storage_path, "
                         "audio_enhanced, status, short_summary, detailed_summary, "
                         "key_points, analytics, created_at"
                     )
@@ -286,7 +353,14 @@ class StorageService:
 
         if self.supabase:
             try:
-                for child_table in ("transcript_segments", "action_items", "summaries", "reports"):
+                for child_table in (
+                    "audio_chunks",
+                    "transcript_segments",
+                    "action_items",
+                    "meeting_summaries",
+                    "summaries",
+                    "reports",
+                ):
                     try:
                         self.supabase.table(child_table).delete().eq(
                             "meeting_id", meeting_id
@@ -327,6 +401,7 @@ class StorageService:
             logger.warning("Cannot create calendar event: no valid user_id resolved.")
             return None
         try:
+            self._ensure_public_user(resolved_user)
             row = {
                 "user_id": resolved_user,
                 "meeting_id": event.meeting_id,

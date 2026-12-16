@@ -10,6 +10,10 @@ import {
   Calendar,
   RefreshCw,
   Upload,
+  CheckCircle2,
+  FolderOpen,
+  Mic,
+  AlertCircle,
 } from "lucide-react";
 import { useMeetingContext } from "../../context/MeetingContext";
 import { formatDate, formatDuration } from "../../utils/formatters";
@@ -66,143 +70,192 @@ export default function MeetingsPage() {
   }, [meetingsList, statusFilter]);
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Saved Meetings</h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Review transcripts, rename speakers, generate AI summaries, and download reports.
-          </p>
-        </div>
+    <div className="w-full space-y-6">
+      {/* Studio Header Card */}
+      <div className="liquid-glass relative overflow-hidden rounded-3xl border border-indigo-500/20 bg-[#12121C]/90 p-5 sm:p-6">
+        <div className="pointer-events-none absolute -top-24 left-1/3 h-44 w-80 -translate-x-1/2 rounded-full bg-indigo-500/20 blur-3xl" />
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => fetchMeetings(search, true).catch((err) => setError(err.message))}
-            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200 dark:hover:bg-slate-800"
-            title="Refresh list"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${meetingsLoading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-
-          <Link
-            to="/"
-            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500"
-          >
-            <Plus className="h-4 w-4" />
-            New / Upload
-          </Link>
-        </div>
-      </div>
-
-      {/* Search & Filter Controls */}
-      <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-        <form onSubmit={handleSearch} className="flex flex-1 gap-2">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Search meetings by title..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="min-h-[42px] w-full rounded-xl border border-slate-300/80 bg-white/80 py-2.5 pl-10 pr-4 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900/70 dark:text-white dark:placeholder-slate-500"
-            />
+        <div className="relative z-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <div className="flex items-center gap-2">
+              <FolderOpen className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-indigo-300">
+                Session Archive ({meetingsList.length})
+              </span>
+            </div>
+            <h1 className="mt-1.5 text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+              Saved Meetings
+            </h1>
+            <p className="mt-1 text-xs text-slate-400 sm:text-sm">
+              Review transcripts, rename speakers, generate AI summaries, and export executive reports.
+            </p>
           </div>
-          <button
-            type="submit"
-            className="min-h-[42px] shrink-0 rounded-xl border border-slate-300/80 bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-          >
-            Search
-          </button>
-        </form>
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          aria-label="Filter meetings"
-          className="min-h-[42px] rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2.5 text-sm text-slate-800 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-200"
-        >
-          <option value="ALL">All Meetings</option>
-          <option value="SUMMARIZED">Summarized</option>
-          <option value="UPLOADED">Uploaded Media</option>
-          <option value="Completed">Completed</option>
-          <option value="Processing">Processing</option>
-          <option value="Recording">Recording</option>
-          <option value="Failed">Failed</option>
-        </select>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                fetchMeetings(search, true).catch((err) => setError(err.message))
+              }
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:border-indigo-500/40 hover:bg-slate-900 hover:text-white"
+              title="Refresh list"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-indigo-400 ${
+                  meetingsLoading ? "animate-spin" : ""
+                }`}
+              />
+              Refresh
+            </button>
+
+            <Link
+              to="/record"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 bg-[length:200%_auto] px-5 py-2 text-xs font-bold text-white shadow-lg shadow-indigo-600/30 transition-all duration-300 hover:bg-right hover:shadow-indigo-500/40 sm:text-sm"
+            >
+              <Plus className="h-4 w-4" />
+              New / Upload
+            </Link>
+          </div>
+        </div>
+
+        {/* Search & Filter Bar */}
+        <div className="relative z-10 mt-5 flex flex-col gap-3 border-t border-white/10 pt-5 sm:flex-row">
+          <form onSubmit={handleSearch} className="flex flex-1 gap-2">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                placeholder="Search meetings by title..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="min-h-[42px] w-full rounded-2xl border border-white/10 bg-slate-950/90 py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              />
+            </div>
+            <button
+              type="submit"
+              className="min-h-[42px] shrink-0 rounded-2xl border border-indigo-500/30 bg-indigo-500/15 px-4 py-2.5 text-xs font-bold text-indigo-200 transition hover:bg-indigo-500/25 sm:text-sm"
+            >
+              Search
+            </button>
+          </form>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter meetings"
+            className="min-h-[42px] rounded-2xl border border-white/10 bg-slate-950/90 px-4 py-2.5 text-xs font-semibold text-slate-200 transition focus:border-indigo-500 focus:outline-none sm:text-sm"
+          >
+            <option value="ALL">All Meetings</option>
+            <option value="SUMMARIZED">Summarized</option>
+            <option value="UPLOADED">Uploaded Media</option>
+            <option value="Completed">Completed</option>
+            <option value="Processing">Processing</option>
+            <option value="Recording">Recording</option>
+            <option value="Failed">Failed</option>
+          </select>
+        </div>
       </div>
 
       {error && (
-        <div className="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-200">
-          {error}
+        <div className="flex items-center gap-2.5 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs font-medium text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+          <span>{error}</span>
         </div>
       )}
 
+      {/* Meetings Grid */}
       {meetingsLoading && meetingsList.length === 0 ? (
-        <div className="mt-12 text-center text-sm text-slate-500">Loading meetings...</div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3, 4, 5, 6].map((n) => (
+            <div
+              key={n}
+              className="h-52 animate-pulse rounded-3xl border border-indigo-500/15 bg-[#12121C]/80"
+            />
+          ))}
+        </div>
       ) : filteredMeetings.length === 0 ? (
-        <div className="liquid-glass mt-10 rounded-2xl p-10 text-center">
-          <p className="text-base font-medium text-slate-700 dark:text-slate-300">
+        <div className="liquid-glass rounded-3xl border border-indigo-500/20 bg-[#12121C]/90 p-12 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-500/25 bg-indigo-500/10 text-indigo-300">
+            <Mic className="h-6 w-6" />
+          </div>
+          <p className="mt-4 text-base font-bold text-white">
             No matching meetings found
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
             Start a live recording session, upload an audio/video file, or adjust your search filter.
           </p>
+          <Link
+            to="/record"
+            className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-lg shadow-indigo-600/25 transition hover:bg-indigo-500"
+          >
+            <Plus className="h-4 w-4" />
+            Launch Live Studio
+          </Link>
         </div>
       ) : (
-        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {filteredMeetings.map((m) => (
             <Link
               key={m.id}
               to={`/meetings/${m.id}`}
-              className="liquid-glass group flex flex-col justify-between rounded-2xl p-5 transition hover:-translate-y-0.5 hover:border-indigo-500/50"
+              className="liquid-glass group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-indigo-500/20 bg-[#12121C]/90 p-5 transition-all hover:-translate-y-0.5 hover:border-indigo-500/50 hover:shadow-xl hover:shadow-indigo-950/30"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                    <span className="rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
                       {m.status}
                     </span>
                     {m.source_type === "upload" && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-purple-500/30 bg-purple-500/15 px-2 py-0.5 text-xs font-medium text-purple-700 dark:text-purple-300">
+                      <span className="inline-flex items-center gap-1 rounded-md border border-purple-500/30 bg-purple-500/15 px-2 py-0.5 text-[10px] font-semibold text-purple-300">
                         <Upload className="h-3 w-3" />
                         Upload
                       </span>
                     )}
+                    {m.summary && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        <CheckCircle2 className="h-3 w-3" />
+                        Summary
+                      </span>
+                    )}
                   </div>
+
                   <button
                     type="button"
                     onClick={(e) => handleDelete(e, m.id)}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
+                    className="rounded-xl border border-transparent p-1.5 text-slate-500 transition hover:border-rose-500/30 hover:bg-rose-500/15 hover:text-rose-400"
                     title="Delete meeting"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
 
-                <h3 className="mt-3 line-clamp-1 text-lg font-semibold text-slate-900 group-hover:text-indigo-600 dark:text-white dark:group-hover:text-indigo-300">
+                <h3 className="mt-3.5 line-clamp-1 text-base font-bold text-white transition group-hover:text-indigo-200">
                   {m.title}
                 </h3>
 
-                <div className="mt-3 space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+                <div className="mt-3.5 space-y-2 rounded-2xl border border-white/5 bg-slate-950/60 p-3 text-xs text-slate-400">
                   <div className="flex items-center gap-2">
-                    <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <Calendar className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
                     <span className="truncate">{formatDate(m.created_at)}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                    <span>{formatDuration(m.duration_seconds)}</span>
+                    <Clock className="h-3.5 w-3.5 shrink-0 text-purple-400" />
+                    <span className="font-mono">
+                      {formatDuration(m.duration_seconds)}
+                    </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Users className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <Users className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                     <span>{(m.detected_speakers || []).length} speaker(s)</span>
                   </div>
                 </div>
               </div>
 
-              <div className="mt-5 flex items-center justify-between border-t border-slate-200/70 pt-3 text-xs font-semibold text-indigo-600 dark:border-slate-800/80 dark:text-indigo-400">
-                <span>{m.summary ? "View Summary & Reports" : "Open Transcript"}</span>
+              <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3.5 text-xs font-bold text-indigo-400 transition group-hover:text-indigo-300">
+                <span>
+                  {m.summary ? "View Summary & Reports" : "Open Transcript"}
+                </span>
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
               </div>
             </Link>
