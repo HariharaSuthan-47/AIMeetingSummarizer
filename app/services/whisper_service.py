@@ -1,9 +1,11 @@
 import io
 import json
 import logging
+import threading
+import time
 import uuid
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import librosa
 import numpy as np
@@ -35,19 +37,35 @@ class _AudioTranscriptSchema(BaseModel):
 class WhisperService:
     def __init__(self):
         self._model: Optional[WhisperModel] = None
+        self._model_lock = threading.Lock()
+        self._cooldown_lock = threading.Lock()
+        # model_name -> unix timestamp until which we skip Gemini audio calls
+        self._model_cooldowns: Dict[str, float] = {}
 
     def _get_model(self) -> WhisperModel:
         if self._model is None:
-            logger.info(
-                f"Loading Faster-Whisper model '{settings.WHISPER_MODEL_SIZE}' on {settings.WHISPER_DEVICE}..."
-            )
-            self._model = WhisperModel(
-                settings.WHISPER_MODEL_SIZE,
-                device=settings.WHISPER_DEVICE,
-                compute_type=settings.WHISPER_COMPUTE_TYPE,
-                cpu_threads=4,
-            )
+            with self._model_lock:
+                # Double-checked locking prevents loading duplicate models on parallel chunks
+                if self._model is None:
+                    logger.info(
+                        f"Loading Faster-Whisper model '{settings.WHISPER_MODEL_SIZE}' on {settings.WHISPER_DEVICE}..."
+                    )
+                    self._model = WhisperModel(
+                        settings.WHISPER_MODEL_SIZE,
+                        device=settings.WHISPER_DEVICE,
+                        compute_type=settings.WHISPER_COMPUTE_TYPE,
+                        cpu_threads=4,
+                    )
         return self._model
+
+    def _is_model_cooled_down(self, model_name: str) -> bool:
+        with self._cooldown_lock:
+            until = self._model_cooldowns.get(model_name, 0.0)
+            return time.time() < until
+
+    def _mark_model_cooldown(self, model_name: str, seconds: int = 300) -> None:
+        with self._cooldown_lock:
+            self._model_cooldowns[model_name] = time.time() + seconds
 
     @staticmethod
     def _align_speaker(
@@ -119,6 +137,26 @@ class WhisperService:
         ]
         return "Reference speakers: " + "; ".join(lines)
 
+    @staticmethod
+    def _build_gen_config(model_name: str) -> types.GenerateContentConfig:
+        config_kwargs = dict(
+            response_mime_type="application/json",
+            response_schema=_AudioTranscriptSchema,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                disable=True
+            ),
+            temperature=0.1,
+        )
+        # Only attach thinking_config on non-lite Flash models (flash-lite returns 400 INVALID_ARGUMENT)
+        if "lite" not in model_name.lower():
+            try:
+                config_kwargs["thinking_config"] = types.ThinkingConfig(
+                    thinking_budget=0
+                )
+            except Exception:
+                pass
+        return types.GenerateContentConfig(**config_kwargs)
+
     def _transcribe_with_gemini_audio(
         self,
         flac_bytes: bytes,
@@ -151,21 +189,13 @@ class WhisperService:
                 f"If silent/noise only, return []. Keep timestamps within 0.0-{duration_sec:.2f}s. No repeated syllables."
             )
 
-            # Disable thinking overhead on Flash models for low-latency live chunks
-            gen_config = types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=_AudioTranscriptSchema,
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                    disable=True
-                ),
-                temperature=0.1,
-            )
-            try:
-                gen_config.thinking_config = types.ThinkingConfig(thinking_budget=0)
-            except Exception:
-                pass
-
             for model_name in models:
+                if self._is_model_cooled_down(model_name):
+                    continue
+
+                gen_config = self._build_gen_config(model_name)
+                all_rate_limited = True
+
                 for client in clients:
                     try:
                         response = client.models.generate_content(
@@ -178,6 +208,7 @@ class WhisperService:
                             ],
                             config=gen_config,
                         )
+                        all_rate_limited = False
                         if not response.text:
                             continue
 
@@ -236,11 +267,26 @@ class WhisperService:
                         )
                         return results
                     except Exception as exc:
+                        err_str = str(exc)
                         logger.warning(
                             "Gemini audio transcription failed on '%s': %s",
                             model_name,
                             exc,
                         )
+                        if "400" in err_str or "INVALID_ARGUMENT" in err_str:
+                            # Don't waste more calls on a model rejecting the payload shape
+                            all_rate_limited = False
+                            self._mark_model_cooldown(model_name, seconds=600)
+                            break
+                        if "429" not in err_str and "RESOURCE_EXHAUSTED" not in err_str:
+                            all_rate_limited = False
+
+                if all_rate_limited:
+                    logger.warning(
+                        "All Gemini keys hit 429 on '%s'; cooling down audio calls for 5 min.",
+                        model_name,
+                    )
+                    self._mark_model_cooldown(model_name, seconds=300)
         except Exception as exc:
             logger.warning(
                 "Gemini audio pipeline unavailable, falling back to Whisper: %s", exc

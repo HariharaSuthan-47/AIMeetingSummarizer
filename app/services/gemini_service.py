@@ -75,7 +75,7 @@ def _compact_text_for_tokens(text: str, max_chars: int = MAX_DOCUMENT_CHARS) -> 
 class GeminiService:
     def __init__(self):
         self._clients_cache: dict[str, genai.Client] = {}
-        self._preferred_model: Optional[str] = None
+        self._preferred_model: Optional[str] = "gemini-3.5-flash-lite"
         self.client: Optional[genai.Client] = None
         keys = settings.gemini_api_keys_list
         if keys:
@@ -104,12 +104,12 @@ class GeminiService:
 
     def _get_models(self) -> list[str]:
         models: list[str] = []
-        # Prioritize fast, responsive models first and skip known 504-timing-out experimental names
+        # Prioritize gemini-3.5-flash-lite first to avoid wasting retries on exhausted flash quotas
         for candidate in (
             self._preferred_model or "",
+            "gemini-3.5-flash-lite",
             getattr(settings, "GEMINI_FALLBACK_MODEL", "").strip(),
             settings.GEMINI_MODEL.strip(),
-            "gemini-3.5-flash-lite",
             "gemini-3.5-flash",
         ):
             if not candidate or candidate == "gemini-3.8-flash":

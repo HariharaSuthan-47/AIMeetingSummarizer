@@ -1,3 +1,5 @@
+import { supabase } from "../supabaseClient";
+
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
 const API_BASE_URL = rawBaseUrl.replace(/\/+$/, "");
 
@@ -6,24 +8,33 @@ function normalizeEndpoint(endpoint) {
   return cleanEndpoint.startsWith("/") ? cleanEndpoint : `/${cleanEndpoint}`;
 }
 
-/**
- * Extracts the logged-in Supabase user's UUID from localStorage.
- */
-export function getCurrentUserId() {
+function readLocalAuthEntry() {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (key && key.startsWith("sb-") && key.endsWith("-auth-token")) {
         const raw = localStorage.getItem(key);
         if (!raw) continue;
-        const parsed = JSON.parse(raw);
-        const uid =
-          parsed?.user?.id ||
-          parsed?.currentSession?.user?.id ||
-          parsed?.session?.user?.id;
-        if (uid) return String(uid);
+        return JSON.parse(raw);
       }
     }
+  } catch {
+    // Ignore storage access or JSON parse issues
+  }
+  return null;
+}
+
+/**
+ * Extracts the logged-in Supabase user's UUID from localStorage.
+ */
+export function getCurrentUserId() {
+  try {
+    const parsed = readLocalAuthEntry();
+    const uid =
+      parsed?.user?.id ||
+      parsed?.currentSession?.user?.id ||
+      parsed?.session?.user?.id;
+    if (uid) return String(uid);
 
     const directId =
       localStorage.getItem("meetmind_user_id") || localStorage.getItem("user_id");
@@ -42,27 +53,37 @@ export function getCurrentUserId() {
 }
 
 /**
- * Extracts the active Supabase JWT access_token from localStorage.
+ * Synchronous token read from localStorage (used by synchronous URL builders).
  */
 export function getAuthToken() {
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith("sb-") && key.endsWith("-auth-token")) {
-        const raw = localStorage.getItem(key);
-        if (!raw) continue;
-        const parsed = JSON.parse(raw);
-        const token =
-          parsed?.access_token ||
-          parsed?.currentSession?.access_token ||
-          parsed?.session?.access_token;
-        if (token) return String(token);
+  const parsed = readLocalAuthEntry();
+  const token =
+    parsed?.access_token ||
+    parsed?.currentSession?.access_token ||
+    parsed?.session?.access_token;
+  return token ? String(token) : "";
+}
+
+/**
+ * Async token retrieval that automatically refreshes expired Supabase JWTs.
+ */
+export async function getFreshAuthToken() {
+  if (supabase) {
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (!error && data?.session?.access_token) {
+        return String(data.session.access_token);
       }
+      // Explicitly attempt refresh if session expired
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      if (refreshed?.session?.access_token) {
+        return String(refreshed.session.access_token);
+      }
+    } catch {
+      // Fallback to localStorage token below
     }
-  } catch {
-    // Ignore storage access or JSON parse issues
   }
-  return "";
+  return getAuthToken();
 }
 
 export function getWebSocketUrl(meetingId) {
@@ -76,11 +97,16 @@ export function getWebSocketUrl(meetingId) {
   return `${wsBase}/ws/meetings/${encodeURIComponent(meetingId)}${query}`;
 }
 
+export async function getFreshWebSocketUrl(meetingId) {
+  await getFreshAuthToken();
+  return getWebSocketUrl(meetingId);
+}
+
 export async function apiRequest(endpoint, options = {}) {
   const url = `${API_BASE_URL}${normalizeEndpoint(endpoint)}`;
   const isFormData = options.body instanceof FormData;
+  const token = await getFreshAuthToken();
   const userId = getCurrentUserId();
-  const token = getAuthToken();
 
   const headers = {
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
@@ -89,10 +115,29 @@ export async function apiRequest(endpoint, options = {}) {
     ...(options.headers || {}),
   };
 
-  const response = await fetch(url, {
+  let response = await fetch(url, {
     ...options,
     headers,
   });
+
+  // Retry once with a forced session refresh if backend returned 401
+  if (response.status === 401 && supabase) {
+    try {
+      const { data } = await supabase.auth.refreshSession();
+      const newToken = data?.session?.access_token;
+      if (newToken && newToken !== token) {
+        response = await fetch(url, {
+          ...options,
+          headers: {
+            ...headers,
+            Authorization: `Bearer ${newToken}`,
+          },
+        });
+      }
+    } catch {
+      // Keep original 401 response
+    }
+  }
 
   if (!response.ok) {
     let errorDetail = `Request failed (${response.status})`;
@@ -116,54 +161,59 @@ async function apiJson(endpoint, options = {}) {
 
 function uploadWithProgress(endpoint, formData, { onProgress, signal, fallbackError } = {}) {
   return new Promise((resolve, reject) => {
-    const url = `${API_BASE_URL}${normalizeEndpoint(endpoint)}`;
-    const xhr = new XMLHttpRequest();
-    const userId = getCurrentUserId();
-    const token = getAuthToken();
+    getFreshAuthToken()
+      .then((token) => {
+        const url = `${API_BASE_URL}${normalizeEndpoint(endpoint)}`;
+        const xhr = new XMLHttpRequest();
+        const userId = getCurrentUserId();
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && typeof onProgress === "function") {
-        const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
-        onProgress(percent);
-      }
-    };
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && typeof onProgress === "function") {
+            const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+            onProgress(percent);
+          }
+        };
 
-    xhr.open("POST", url);
-    if (token) {
-      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-    }
-    if (userId) {
-      xhr.setRequestHeader("X-User-Id", userId);
-    }
+        xhr.open("POST", url);
+        if (token) {
+          xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+        }
+        if (userId) {
+          xhr.setRequestHeader("X-User-Id", userId);
+        }
 
-    if (signal) {
-      if (signal.aborted) {
-        xhr.abort();
-        return reject(new DOMException("Upload aborted", "AbortError"));
-      }
-      signal.addEventListener("abort", () => xhr.abort(), { once: true });
-    }
+        if (signal) {
+          if (signal.aborted) {
+            xhr.abort();
+            return reject(new DOMException("Upload aborted", "AbortError"));
+          }
+          signal.addEventListener("abort", () => xhr.abort(), { once: true });
+        }
 
-    xhr.onload = () => {
-      let data = {};
-      try {
-        data = JSON.parse(xhr.responseText || "{}");
-      } catch {
-        // Non-JSON response body
-      }
+        xhr.onload = () => {
+          let data = {};
+          try {
+            data = JSON.parse(xhr.responseText || "{}");
+          } catch {
+            // Non-JSON response body
+          }
 
-      if (xhr.status >= 200 && xhr.status < 300) {
-        if (typeof onProgress === "function") onProgress(100);
-        resolve(data);
-      } else {
-        reject(new Error(data.detail || `${fallbackError || "Upload failed"} (${xhr.status})`));
-      }
-    };
+          if (xhr.status >= 200 && xhr.status < 300) {
+            if (typeof onProgress === "function") onProgress(100);
+            resolve(data);
+          } else {
+            reject(
+              new Error(data.detail || `${fallbackError || "Upload failed"} (${xhr.status})`)
+            );
+          }
+        };
 
-    xhr.onerror = () => reject(new Error("Network error while uploading file."));
-    xhr.onabort = () => reject(new DOMException("Upload aborted", "AbortError"));
+        xhr.onerror = () => reject(new Error("Network error while uploading file."));
+        xhr.onabort = () => reject(new DOMException("Upload aborted", "AbortError"));
 
-    xhr.send(formData);
+        xhr.send(formData);
+      })
+      .catch(reject);
   });
 }
 
@@ -195,10 +245,10 @@ export const meetingApi = {
     });
   },
 
-  listMeetings: (search = "", options = {}) => {
-    const token = getAuthToken();
+  listMeetings: async (search = "", options = {}) => {
+    const token = await getFreshAuthToken();
     if (!token) {
-      return Promise.resolve({ meetings: [] });
+      return { meetings: [] };
     }
     const query = search ? `?search=${encodeURIComponent(search)}` : "";
     return apiJson(`/meetings${query}`, options);
@@ -233,12 +283,12 @@ export const meetingApi = {
 
   getEnhancedAudioUrl: (meetingId) => `${API_BASE_URL}/audio/${meetingId}/enhanced`,
 
-  fetchAuthenticatedAudioBlobUrl: async (meetingId, type = "original") => {
+  fetchAuthenticatedAudioBlobUrl: async (meetingId, type = "original", options = {}) => {
     const endpoint =
       type === "enhanced"
         ? `/audio/${meetingId}/enhanced`
         : `/audio/${meetingId}/original`;
-    const res = await apiRequest(endpoint);
+    const res = await apiRequest(endpoint, options);
     const blob = await res.blob();
     return window.URL.createObjectURL(blob);
   },
@@ -288,20 +338,33 @@ export const meetingApi = {
 
   previewReport: (meetingId) => apiJson(`/meetings/${meetingId}/reports/preview`),
 
-  getReportDownloadUrl: (meetingId, format) =>
-    `${API_BASE_URL}/meetings/${meetingId}/reports/${format.toLowerCase()}`,
+  // Updated: appends token query param if opened directly, though downloadReportBlob is recommended
+  getReportDownloadUrl: (meetingId, format) => {
+    const token = getAuthToken();
+    const base = `${API_BASE_URL}/meetings/${meetingId}/reports/${format.toLowerCase()}`;
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  },
 
   downloadReportBlob: async (meetingId, format, filenameBase = "MeetMind_Report") => {
-    const res = await apiRequest(`/meetings/${meetingId}/reports/${format.toLowerCase()}`);
+    const fmt = format.toLowerCase();
+    const res = await apiRequest(`/meetings/${meetingId}/reports/${fmt}`);
     const blob = await res.blob();
     const url = window.URL.createObjectURL(blob);
+
+    // Use server filename from Content-Disposition if available
+    const disposition = res.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const safeBase = (filenameBase || "MeetMind_Report").replace(/[^\w\-]+/g, "_");
+    const filename = match ? match[1] : `${safeBase}.${fmt}`;
+
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${filenameBase.replace(/\s+/g, "_")}.${format.toLowerCase()}`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
-    window.URL.revokeObjectURL(url);
+
+    setTimeout(() => window.URL.revokeObjectURL(url), 5000);
   },
 
   deleteMeeting: (meetingId) =>
@@ -324,10 +387,10 @@ export const documentApi = {
     });
   },
 
-  listDocuments: (search = "", options = {}) => {
-    const token = getAuthToken();
+  listDocuments: async (search = "", options = {}) => {
+    const token = await getFreshAuthToken();
     if (!token) {
-      return Promise.resolve({ documents: [] });
+      return { documents: [] };
     }
     const query = search ? `?search=${encodeURIComponent(search)}` : "";
     return apiJson(`/documents${query}`, options);
@@ -348,10 +411,10 @@ export const documentApi = {
 };
 
 export const calendarApi = {
-  listEvents: (_userId = "", options = {}) => {
-    const token = getAuthToken();
+  listEvents: async (_userId = "", options = {}) => {
+    const token = await getFreshAuthToken();
     if (!token) {
-      return Promise.resolve({ events: [] });
+      return { events: [] };
     }
     return apiJson("/calendar/events", options);
   },

@@ -1,10 +1,25 @@
 import asyncio
+import hashlib
 import logging
 import shutil
+import threading
+import time
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse
 
 from app.api.schemas import (
@@ -37,6 +52,70 @@ _WEBM_CLUSTER_MAGIC = b"\x1f\x43\xb6\x75"
 ALLOWED_MEDIA_EXTENSIONS = {".mp3", ".wav", ".m4a", ".mp4", ".webm"}
 ALLOWED_DOC_EXTENSIONS = {".pdf", ".docx", ".txt"}
 
+# =====================================================================
+# JWT Verification Caching (Eliminates Per-Chunk Network Timeouts)
+# =====================================================================
+
+_TOKEN_CACHE_TTL_SECONDS = 300  # 5 minutes fallback cache
+_token_cache: dict[str, tuple[str, float]] = {}
+_token_cache_lock = threading.Lock()
+_jwks_client = None
+_jwks_init_failed = False
+
+
+def _get_jwks_client():
+    """Lazily initialize cached PyJWKClient for Supabase ES256 JWT verification."""
+    global _jwks_client, _jwks_init_failed
+    if _jwks_client is not None:
+        return _jwks_client
+    if _jwks_init_failed:
+        return None
+
+    supabase_url = (settings.SUPABASE_URL or "").rstrip("/")
+    if not supabase_url:
+        _jwks_init_failed = True
+        return None
+
+    try:
+        from jwt import PyJWKClient
+
+        jwks_url = f"{supabase_url}/auth/v1/.well-known/jwks.json"
+        _jwks_client = PyJWKClient(jwks_url, cache_keys=True, lifespan=3600, timeout=10)
+        return _jwks_client
+    except Exception as exc:
+        logger.warning(f"PyJWKClient initialization failed, using cached API fallback: {exc}")
+        _jwks_init_failed = True
+        return None
+
+
+def _token_cache_key(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _get_cached_user_id(token: str) -> Optional[str]:
+    key = _token_cache_key(token)
+    now = time.monotonic()
+    with _token_cache_lock:
+        entry = _token_cache.get(key)
+        if not entry:
+            return None
+        user_id, expires_at = entry
+        if now < expires_at:
+            return user_id
+        _token_cache.pop(key, None)
+        return None
+
+
+def _set_cached_user_id(token: str, user_id: str, ttl: float = _TOKEN_CACHE_TTL_SECONDS) -> None:
+    key = _token_cache_key(token)
+    with _token_cache_lock:
+        if len(_token_cache) > 512:
+            now = time.monotonic()
+            expired = [k for k, (_, exp) in _token_cache.items() if now >= exp]
+            for k in expired:
+                _token_cache.pop(k, None)
+        _token_cache[key] = (user_id, time.monotonic() + ttl)
+
 
 # =====================================================================
 # Authentication & Ownership Helpers
@@ -44,11 +123,56 @@ ALLOWED_DOC_EXTENSIONS = {".pdf", ".docx", ".txt"}
 
 
 def _verify_supabase_token(token: str) -> str:
-    """Verify a Supabase JWT access token server-side and return the verified user UUID."""
+    """Verify a Supabase JWT access token locally via cached JWKS (with TTL fallback)."""
+    # 1. Fast in-memory cache hit (prevents repeated checks during rapid chunk uploads)
+    cached_user_id = _get_cached_user_id(token)
+    if cached_user_id:
+        return cached_user_id
+
+    # 2. Preferred path: local ES256/RS256 signature verification via cached Supabase JWKS
+    jwks_client = _get_jwks_client()
+    if jwks_client is not None:
+        try:
+            import jwt
+            from jwt import PyJWTError
+
+            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            payload = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["ES256", "RS256"],
+                audience="authenticated",
+            )
+            user_id = payload.get("sub")
+            if not user_id:
+                raise HTTPException(status_code=401, detail="Invalid access token: missing subject.")
+
+            exp = payload.get("exp")
+            ttl = _TOKEN_CACHE_TTL_SECONDS
+            if isinstance(exp, (int, float)):
+                remaining = exp - time.time()
+                if remaining <= 0:
+                    raise HTTPException(status_code=401, detail="Access token has expired.")
+                ttl = min(_TOKEN_CACHE_TTL_SECONDS, max(1.0, remaining))
+
+            user_id_str = str(user_id)
+            _set_cached_user_id(token, user_id_str, ttl=ttl)
+            return user_id_str
+        except HTTPException:
+            raise
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(status_code=401, detail="Access token has expired.")
+        except PyJWTError as exc:
+            logger.warning(f"Local JWT verification failed: {exc}")
+            raise HTTPException(status_code=401, detail="Unauthorized: invalid or expired session.")
+        except Exception as exc:
+            logger.warning(f"JWKS fetch failed, falling back to Supabase API: {exc}")
+
+    # 3. Fallback path: Supabase auth.get_user(token)
     client = getattr(storage_service, "client", None) or getattr(storage_service, "supabase", None)
     if client is None:
-        # Fallback: create a lightweight client from settings if storage_service doesn't expose one
         from supabase import create_client
+
         if not settings.SUPABASE_URL or not settings.SUPABASE_KEY:
             raise HTTPException(status_code=503, detail="Authentication service is not configured.")
         client = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
@@ -58,22 +182,41 @@ def _verify_supabase_token(token: str) -> str:
         user = getattr(user_resp, "user", None)
         if not user or not getattr(user, "id", None):
             raise HTTPException(status_code=401, detail="Invalid or expired access token.")
-        return str(user.id)
+        user_id_str = str(user.id)
+        _set_cached_user_id(token, user_id_str, ttl=_TOKEN_CACHE_TTL_SECONDS)
+        return user_id_str
     except HTTPException:
         raise
     except Exception as exc:
+        err_msg = str(exc).lower()
         logger.warning(f"Token verification failed: {exc}")
+        if "timed out" in err_msg or "timeout" in err_msg or "connection" in err_msg:
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication service temporarily timed out. Please retry.",
+            )
         raise HTTPException(status_code=401, detail="Unauthorized: invalid or expired session.")
 
 
-async def get_current_user(authorization: Optional[str] = Header(default=None)) -> str:
-    """Enforce Bearer token authentication on all protected API routes."""
-    if not authorization or not authorization.startswith("Bearer "):
+async def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+    token: Optional[str] = Query(default=None),
+) -> str:
+    """Enforce Bearer token authentication via Authorization header or ?token= query param."""
+    jwt_token: Optional[str] = None
+
+    if authorization:
+        parts = authorization.strip().split(" ", 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            jwt_token = parts[1].strip()
+
+    if not jwt_token and token and token.strip():
+        jwt_token = token.strip()
+
+    if not jwt_token:
         raise HTTPException(status_code=401, detail="Missing or invalid Authorization header.")
-    token = authorization.split(" ", 1)[1].strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="Empty access token.")
-    return await asyncio.to_thread(_verify_supabase_token, token)
+
+    return await asyncio.to_thread(_verify_supabase_token, jwt_token)
 
 
 def _assert_meeting_owner(meeting_obj, current_user_id: str) -> None:

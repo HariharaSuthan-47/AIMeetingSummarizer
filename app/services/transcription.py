@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import threading
 from typing import Optional
 from faster_whisper import WhisperModel
 from google.genai import types
@@ -15,20 +16,25 @@ ENABLE_GEMINI_FALLBACK = (
     os.getenv("ENABLE_GEMINI_TRANSCRIPTION_FALLBACK", "true").lower() == "true"
 )
 
-# Lazy-load only if called so startup doesn't double-allocate RAM with whisper_service
+# Lazy-load with thread-safe double-checked locking so parallel calls don't double-allocate RAM
 _whisper_model: Optional[WhisperModel] = None
+_whisper_lock = threading.Lock()
 
 
 def _get_whisper_model() -> WhisperModel:
     global _whisper_model
     if _whisper_model is None:
-        _whisper_model = WhisperModel(
-            MODEL_SIZE,
-            device=DEVICE,
-            compute_type=COMPUTE_TYPE,
-            cpu_threads=os.cpu_count() or 4,
-        )
-        logger.info(f"Local faster-whisper '{MODEL_SIZE}' loaded on {DEVICE}.")
+        with _whisper_lock:
+            if _whisper_model is None:
+                _whisper_model = WhisperModel(
+                    MODEL_SIZE,
+                    device=DEVICE,
+                    compute_type=COMPUTE_TYPE,
+                    cpu_threads=os.cpu_count() or 4,
+                )
+                logger.info(
+                    f"Local faster-whisper '{MODEL_SIZE}' loaded on {DEVICE}."
+                )
     return _whisper_model
 
 
@@ -79,14 +85,11 @@ def transcribe_gemini_fallback(audio_path: str) -> list[dict]:
         "If silent, return []."
     )
 
+    # Omit thinking_config so flash-lite fallback models don't reject with 400 INVALID_ARGUMENT
     gen_config = types.GenerateContentConfig(
         response_mime_type="application/json",
         temperature=0.1,
     )
-    try:
-        gen_config.thinking_config = types.ThinkingConfig(thinking_budget=0)
-    except Exception:
-        pass
 
     response = generate_with_team_fallback(
         contents=[
