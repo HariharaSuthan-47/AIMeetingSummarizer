@@ -12,7 +12,7 @@ from sklearn.cluster import AgglomerativeClustering
 import torch
 from pyannote.audio import Pipeline
 
-from app.config import settings
+from backend.app.config import settings
 
 logger = logging.getLogger("meetmind.diarization")
 

@@ -9,8 +9,8 @@ from typing import List, Optional
 import pymupdf
 from docx import Document as DocxDocument
 
-from app.api.schemas import DocumentSummary, UploadedDocumentRecord
-from app.config import settings
+from backend.app.api.schemas import DocumentSummary, UploadedDocumentRecord
+from backend.app.config import settings
 
 logger = logging.getLogger("meetmind.documents")
 

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set
 from fastapi import WebSocket
 
-from app.api.schemas import (
+from backend.app.api.schemas import (
     AudioChunkMeta,
     BookmarkNote,
     ChunkStatus,

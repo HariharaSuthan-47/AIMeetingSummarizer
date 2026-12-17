@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from app.services.report_service import ReportExportService
+from backend.app.services.report_service import ReportExportService
 
 
 meeting = {

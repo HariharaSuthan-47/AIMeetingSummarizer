@@ -4,10 +4,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import router as main_router
-from app.config import settings
-from app.services.diarization_service import diarization_service
-from app.services.session_manager import session_manager
+from backend.app.api.routes import router as main_router
+from backend.app.config import settings
+from backend.app.services.diarization_service import diarization_service
+from backend.app.services.session_manager import session_manager
 
 logging.basicConfig(
     level=logging.INFO,

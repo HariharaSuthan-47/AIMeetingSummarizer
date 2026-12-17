@@ -22,7 +22,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 
-from app.api.schemas import (
+from backend.app.api.schemas import (
     AddBookmarkRequest,
     CalendarEventCreate,
     ChunkStatus,
@@ -32,17 +32,17 @@ from app.api.schemas import (
     RenameSpeakerRequest,
     TrimTranscriptRequest,
 )
-from app.config import settings
-from app.services.analytics_service import analytics_service
-from app.services.audio_processor import audio_processor
-from app.services.diarization_service import diarization_service
-from app.services.document_service import document_service
-from app.services.gemini_service import gemini_service
-from app.services.pipeline_service import pipeline_service
-from app.services.report_service import report_service
-from app.services.session_manager import session_manager
-from app.services.supabase_service import storage_service
-from app.services.whisper_service import whisper_service
+from backend.app.config import settings
+from backend.app.services.analytics_service import analytics_service
+from backend.app.services.audio_processor import audio_processor
+from backend.app.services.diarization_service import diarization_service
+from backend.app.services.document_service import document_service
+from backend.app.services.gemini_service import gemini_service
+from backend.app.services.pipeline_service import pipeline_service
+from backend.app.services.report_service import report_service
+from backend.app.services.session_manager import session_manager
+from backend.app.services.supabase_service import storage_service
+from backend.app.services.whisper_service import whisper_service
 
 logger = logging.getLogger("meetmind.api.routes")
 router = APIRouter(prefix="/api/v1", tags=["Meetings, Audio & Reports"])

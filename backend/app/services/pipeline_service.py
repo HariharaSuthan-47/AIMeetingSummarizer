@@ -2,13 +2,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 from pathlib import Path
 
-from app.api.schemas import MeetingStatus
-from app.config import settings
-from app.services.audio_processor import audio_processor
-from app.services.diarization_service import diarization_service
-from app.services.session_manager import session_manager
-from app.services.supabase_service import storage_service
-from app.services.whisper_service import whisper_service
+from backend.app.api.schemas import MeetingStatus
+from backend.app.config import settings
+from backend.app.services.audio_processor import audio_processor
+from backend.app.services.diarization_service import diarization_service
+from backend.app.services.session_manager import session_manager
+from backend.app.services.supabase_service import storage_service
+from backend.app.services.whisper_service import whisper_service
 
 logger = logging.getLogger(__name__)
 

@@ -1,6 +1,6 @@
 import pytest
 
-from app.services.supabase_service import supabase_store
+from backend.app.services.supabase_service import supabase_store
 
 
 def test_supabase_connection():

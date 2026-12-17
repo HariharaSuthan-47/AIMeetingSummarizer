@@ -14,10 +14,10 @@ from faster_whisper import WhisperModel
 from google.genai import types
 from pydantic import BaseModel
 
-from app.api.schemas import TranscriptSegment
-from app.config import settings
-from app.services.diarization_service import DiarizationTurn
-from app.services.gemini_service import gemini_service
+from backend.app.api.schemas import TranscriptSegment
+from backend.app.config import settings
+from backend.app.services.diarization_service import DiarizationTurn
+from backend.app.services.gemini_service import gemini_service
 
 logger = logging.getLogger("meetmind.whisper")
 

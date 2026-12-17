@@ -5,7 +5,7 @@ import threading
 from typing import Optional
 from faster_whisper import WhisperModel
 from google.genai import types
-from app.services.gemini_client import generate_with_team_fallback
+from backend.app.services.gemini_client import generate_with_team_fallback
 
 logger = logging.getLogger("meetmind.whisper")
 

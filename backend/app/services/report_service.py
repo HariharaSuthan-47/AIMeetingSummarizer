@@ -21,9 +21,9 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from app.api.schemas import MeetingRecord
-from app.config import settings
-from app.services.analytics_service import analytics_service
+from backend.app.api.schemas import MeetingRecord
+from backend.app.config import settings
+from backend.app.services.analytics_service import analytics_service
 
 logger = logging.getLogger("meetmind.reports")
 

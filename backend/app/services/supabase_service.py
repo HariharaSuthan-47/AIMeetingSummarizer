@@ -4,14 +4,14 @@ import os
 import threading
 from typing import Any, List, Optional
 
-from app.api.schemas import (
+from backend.app.api.schemas import (
     CalendarEventCreate,
     MeetingRecord,
     MeetingStatus,
     StructuredSummary,
     TranscriptSegment,
 )
-from app.config import settings
+from backend.app.config import settings
 
 logger = logging.getLogger("meetmind.storage")
 

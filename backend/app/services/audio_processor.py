@@ -8,7 +8,7 @@ import noisereduce as nr
 import numpy as np
 import soundfile as sf
 
-from app.config import settings
+from backend.app.config import settings
 
 logger = logging.getLogger("meetmind.audio")
 

@@ -35,8 +35,20 @@ Setup steps and screenshots will be added here by the team.
 
 The migration creates user-scoped tables for meetings, audio chunks, transcripts, bookmarks, summaries, action items, documents, document summaries, reports, and profiles. It also enables RLS and creates private `meeting-audio` and `meetmind-documents` storage buckets.
 
+## Project structure
+
+- `frontend/` contains the React + Vite application and its npm dependencies.
+- `backend/` contains the FastAPI package, Python virtual environment, and
+  backend requirements.
+- Root `.env` and `.env.example` are shared by the local launch scripts.
+
 ## React frontend
 
-The frontend is built with React and Vite. Install dependencies with `npm install`,
-copy `.env.example` to `.env`, configure the API and WebSocket URLs, then run
-`npm run dev`. Use `npm run build` to create a production build.
+From the repository root, install dependencies with `npm --prefix frontend install`.
+Run `npm --prefix frontend run dev` for the development server, or
+`npm --prefix frontend run build` for a production build.
+
+## FastAPI backend
+
+Use `python start_dev.py` from the repository root to start the backend. The
+launcher imports `backend.app.main:app` and uses the root `.env` file.

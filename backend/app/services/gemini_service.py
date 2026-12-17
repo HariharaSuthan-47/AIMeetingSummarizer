@@ -6,13 +6,13 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
-from app.api.schemas import (
+from backend.app.api.schemas import (
     DocumentSummary,
     MeetingRecord,
     StructuredSummary,
     UploadedDocumentRecord,
 )
-from app.config import settings
+from backend.app.config import settings
 
 logger = logging.getLogger("meetmind.gemini")
 
