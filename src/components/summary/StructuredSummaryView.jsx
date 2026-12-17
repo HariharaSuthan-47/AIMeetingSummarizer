@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   CheckCircle2,
   ClipboardList,
@@ -9,6 +9,8 @@ import {
   Sparkles,
   Download,
   RefreshCw,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import { meetingApi } from "../../services/api";
 
@@ -22,6 +24,28 @@ export default function StructuredSummaryView({
   processingProgress = 0,
   hasTranscript = true,
 }) {
+  const [downloadingFmt, setDownloadingFmt] = useState(null);
+  const [downloadError, setDownloadError] = useState("");
+
+  const handleDownload = async (fmt) => {
+    if (!meetingId || downloadingFmt) return;
+    setDownloadError("");
+    setDownloadingFmt(fmt);
+    try {
+      await meetingApi.downloadReportBlob(
+        meetingId,
+        fmt,
+        summary?.meeting_title || "MeetMind_Report"
+      );
+    } catch (err) {
+      setDownloadError(
+        err?.message || `Failed to download ${fmt.toUpperCase()} report.`
+      );
+    } finally {
+      setDownloadingFmt(null);
+    }
+  };
+
   if (!summary) {
     return (
       <div className="liquid-glass rounded-2xl p-8 text-center">
@@ -76,18 +100,25 @@ export default function StructuredSummaryView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {["pdf", "docx", "txt"].map((fmt) => (
-            <a
-              key={fmt}
-              href={meetingApi.getReportDownloadUrl(meetingId, fmt)}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2 text-xs font-semibold uppercase text-slate-800 transition hover:border-indigo-500 hover:bg-indigo-600 hover:text-white dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {fmt}
-            </a>
-          ))}
+          {["pdf", "docx", "txt"].map((fmt) => {
+            const isBusy = downloadingFmt === fmt;
+            return (
+              <button
+                key={fmt}
+                type="button"
+                onClick={() => handleDownload(fmt)}
+                disabled={Boolean(downloadingFmt)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 py-2 text-xs font-semibold uppercase text-slate-800 transition hover:border-indigo-500 hover:bg-indigo-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                {fmt}
+              </button>
+            );
+          })}
 
           <button
             type="button"
@@ -101,6 +132,13 @@ export default function StructuredSummaryView({
           </button>
         </div>
       </div>
+
+      {downloadError && (
+        <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs font-medium text-rose-700 dark:text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
+          <span>{downloadError}</span>
+        </div>
+      )}
 
       {/* Overview */}
       <div className="rounded-xl border border-slate-200/80 bg-white/60 p-4 dark:border-slate-800 dark:bg-slate-950/60">

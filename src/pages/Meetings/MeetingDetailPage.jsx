@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -82,7 +82,11 @@ export default function MeetingDetailPage() {
 
   // Inline Studio Audio Player State
   const audioRef = useRef(null);
+  const pendingSeekRef = useRef(null);
+  const pendingPlayRef = useRef(false);
+  const blobUrlRef = useRef("");
   const [audioTrack, setAudioTrack] = useState("enhanced"); // "enhanced" | "original"
+  const [resolvedAudioUrl, setResolvedAudioUrl] = useState("");
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
@@ -93,12 +97,64 @@ export default function MeetingDetailPage() {
   const hasEnhancedAudio = Boolean(meeting?.combined_enhanced_audio);
 
   useEffect(() => {
-    if (!hasEnhancedAudio) {
-      setAudioTrack("original");
-    } else {
-      setAudioTrack("enhanced");
-    }
+    setAudioTrack(hasEnhancedAudio ? "enhanced" : "original");
+    setCurrentTime(0);
+    setIsPlaying(false);
+    pendingSeekRef.current = null;
+    pendingPlayRef.current = false;
   }, [hasEnhancedAudio, meetingId]);
+
+  // Fetch audio with Authorization: Bearer header as a local blob URL
+  useEffect(() => {
+    if (!meeting?.id) return undefined;
+    let cancelled = false;
+
+    const loadAudio = async () => {
+      try {
+        const trackToLoad =
+          audioTrack === "enhanced" && hasEnhancedAudio ? "enhanced" : "original";
+        const url = await meetingApi.fetchAuthenticatedAudioBlobUrl(
+          meeting.id,
+          trackToLoad
+        );
+        if (cancelled) {
+          window.URL.revokeObjectURL(url);
+          return;
+        }
+        if (blobUrlRef.current) {
+          window.URL.revokeObjectURL(blobUrlRef.current);
+        }
+        blobUrlRef.current = url;
+        setResolvedAudioUrl(url);
+        setError("");
+      } catch (err) {
+        if (cancelled) return;
+        if (audioTrack === "enhanced") {
+          setAudioTrack("original");
+        } else {
+          setError(
+            err?.message ||
+              "Audio file could not be loaded. Check the backend audio endpoint."
+          );
+        }
+      }
+    };
+
+    loadAudio();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [meeting?.id, audioTrack, hasEnhancedAudio]);
+
+  // Revoke blob URL on unmount
+  useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) {
+        window.URL.revokeObjectURL(blobUrlRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -121,13 +177,13 @@ export default function MeetingDetailPage() {
         ) {
           autoSummarizedRef.current[meetingId] = true;
           generateMeetingSummary(meetingId, false).catch((err) => {
-            if (mounted) setError(err.message);
+            if (mounted) setError(err?.message || "Failed to generate summary.");
           });
         }
       })
       .catch((err) => {
         if (mounted) {
-          setError(err.message);
+          setError(err?.message || "Failed to load meeting details.");
           setLoading(false);
         }
       });
@@ -135,12 +191,8 @@ export default function MeetingDetailPage() {
     return () => {
       mounted = false;
     };
-  }, [
-    meetingId,
-    fetchMeetingDetail,
-    fetchSpeakerAnalytics,
-    generateMeetingSummary,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meetingId]);
 
   useEffect(() => {
     if (!isProcessing) return undefined;
@@ -160,7 +212,7 @@ export default function MeetingDetailPage() {
           ) {
             autoSummarizedRef.current[meetingId] = true;
             generateMeetingSummary(meetingId, false).catch((err) => {
-              if (mounted) setError(err.message);
+              if (mounted) setError(err?.message || "Failed to generate summary.");
             });
           }
         }
@@ -181,30 +233,59 @@ export default function MeetingDetailPage() {
     generateMeetingSummary,
   ]);
 
-  const toggleAudioPlay = () => {
+  const toggleAudioPlay = useCallback(() => {
     const el = audioRef.current;
-    if (!el) return;
+    if (!el || !resolvedAudioUrl) return;
     if (el.paused) {
-      el.play().catch(() => {});
+      setError("");
+      el.play().catch((err) => {
+        setError(err?.message || "Unable to play audio track.");
+      });
     } else {
       el.pause();
     }
-  };
+  }, [resolvedAudioUrl]);
 
-  const handleTrackSwitch = (track) => {
-    if (track === audioTrack) return;
-    const wasPlaying = audioRef.current && !audioRef.current.paused;
-    const savedTime = audioRef.current ? audioRef.current.currentTime : 0;
-    setAudioTrack(track);
-    setTimeout(() => {
-      if (audioRef.current) {
-        audioRef.current.currentTime = savedTime;
-        if (wasPlaying) {
-          audioRef.current.play().catch(() => {});
-        }
-      }
-    }, 50);
-  };
+  const handleTrackSwitch = useCallback(
+    (track) => {
+      if (track === audioTrack) return;
+      const el = audioRef.current;
+      pendingSeekRef.current = el ? el.currentTime : currentTime;
+      pendingPlayRef.current = Boolean(el && !el.paused);
+      setError("");
+      setAudioTrack(track);
+    },
+    [audioTrack, currentTime]
+  );
+
+  const handleAudioLoadedMetadata = useCallback((e) => {
+    const el = e.currentTarget;
+    setAudioDuration(el.duration || 0);
+    if (pendingSeekRef.current !== null) {
+      const targetTime = Math.min(
+        pendingSeekRef.current,
+        el.duration || pendingSeekRef.current
+      );
+      el.currentTime = targetTime;
+      setCurrentTime(targetTime);
+      pendingSeekRef.current = null;
+    }
+    if (pendingPlayRef.current) {
+      pendingPlayRef.current = false;
+      el.play().catch(() => {});
+    }
+  }, []);
+
+  const handleAudioError = useCallback(() => {
+    if (audioTrack === "enhanced") {
+      setAudioTrack("original");
+    } else {
+      setIsPlaying(false);
+      setError(
+        "Audio file could not be played. Check the backend audio endpoint."
+      );
+    }
+  }, [audioTrack]);
 
   const handleRefreshSession = async () => {
     setIsRefreshing(true);
@@ -216,48 +297,62 @@ export default function MeetingDetailPage() {
         await generateMeetingSummary(meetingId, false);
       }
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || "Failed to refresh session.");
     } finally {
       setIsRefreshing(false);
     }
   };
 
   const handleGenerateSummary = async (force = false) => {
+    const shouldForce = typeof force === "boolean" ? force : true;
     setError("");
     try {
-      await generateMeetingSummary(meetingId, force);
+      await generateMeetingSummary(meetingId, shouldForce);
+      await fetchMeetingDetail(meetingId, true).catch(() => {});
       setActiveTab("summary");
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || "Failed to generate summary.");
     }
   };
 
   const handleRenameSpeaker = async (oldName, newName) => {
+    setError("");
     try {
       await renameMeetingSpeaker(meetingId, oldName, newName);
       await fetchSpeakerAnalytics(meetingId, true);
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || "Failed to rename speaker.");
     }
   };
 
   const handleEditSegment = async (segmentId, patch) => {
+    setError("");
     try {
       await editMeetingSegment(meetingId, segmentId, patch);
       if (patch.speaker !== undefined) {
         await fetchSpeakerAnalytics(meetingId, true);
       }
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || "Failed to edit transcript segment.");
     }
   };
 
   const handleTrimSegments = async (ids) => {
+    setError("");
     try {
       await trimMeetingTranscript(meetingId, ids);
       await fetchSpeakerAnalytics(meetingId, true);
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || "Failed to trim transcript.");
+    }
+  };
+
+  const handleDownloadReport = async (fmt) => {
+    setError("");
+    try {
+      await meetingApi.downloadReportBlob(meeting.id, fmt, meeting.title);
+    } catch (err) {
+      setError(err?.message || `Failed to download ${fmt.toUpperCase()} report.`);
     }
   };
 
@@ -269,11 +364,7 @@ export default function MeetingDetailPage() {
     ? Math.max(12, Math.min(95, rawProgress || 20))
     : 100;
 
-  const activeStepIndex = isGenerating
-    ? 2
-    : displayProgress >= 60
-    ? 1
-    : 0;
+  const activeStepIndex = isGenerating ? 2 : displayProgress >= 60 ? 1 : 0;
 
   if (loading) {
     return (
@@ -308,11 +399,6 @@ export default function MeetingDetailPage() {
     );
   }
 
-  const activeAudioSrc =
-    audioTrack === "enhanced" && hasEnhancedAudio
-      ? meetingApi.getEnhancedAudioUrl(meeting.id)
-      : meetingApi.getOriginalAudioUrl(meeting.id);
-
   const effectiveDuration =
     audioDuration > 0 ? audioDuration : Number(meeting.duration_seconds || 0);
   const progressPercent =
@@ -323,8 +409,8 @@ export default function MeetingDetailPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
       {/* Top Header */}
-      <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div className="min-w-0">
+      <div className="mb-5 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+        <div className="min-w-0 flex-1">
           <Link
             to="/meetings"
             className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
@@ -333,16 +419,19 @@ export default function MeetingDetailPage() {
             All Meetings
           </Link>
           <div className="mt-2 flex flex-wrap items-center gap-2.5">
-            <h1 className="truncate text-2xl font-bold text-slate-900 dark:text-white">
+            <h1
+              title={meeting.title}
+              className="max-w-full truncate text-xl font-bold text-slate-900 dark:text-white sm:text-2xl"
+            >
               {meeting.title}
             </h1>
-            <span className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+            <span className="shrink-0 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
               {meeting.source_type === "upload"
                 ? "Uploaded Media"
                 : "Live Recording"}
             </span>
             {isBusy && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-300">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 {isGenerating ? "Summarizing" : "Processing"}
               </span>
@@ -357,7 +446,7 @@ export default function MeetingDetailPage() {
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <a
             href={meetingApi.getOriginalAudioUrl(meeting.id)}
             target="_blank"
@@ -412,16 +501,19 @@ export default function MeetingDetailPage() {
       {/* Inline Studio Audio Player & Compact Metadata Strip */}
       <div className="mb-6 rounded-2xl border border-slate-200/80 bg-white/75 p-4 shadow-sm backdrop-blur-xl dark:border-slate-800/90 dark:bg-slate-900/75">
         <audio
+          key={resolvedAudioUrl || "empty"}
           ref={audioRef}
-          src={activeAudioSrc}
+          src={resolvedAudioUrl || undefined}
           preload="metadata"
-          onPlay={() => setIsPlaying(true)}
+          onPlay={() => {
+            setIsPlaying(true);
+            setError("");
+          }}
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          onLoadedMetadata={(e) =>
-            setAudioDuration(e.currentTarget.duration || 0)
-          }
+          onLoadedMetadata={handleAudioLoadedMetadata}
+          onError={handleAudioError}
         />
 
         <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
@@ -430,7 +522,8 @@ export default function MeetingDetailPage() {
             <button
               type="button"
               onClick={toggleAudioPlay}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-md shadow-indigo-600/25 transition hover:bg-indigo-500 active:scale-95"
+              disabled={!resolvedAudioUrl}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-md shadow-indigo-600/25 transition hover:bg-indigo-500 active:scale-95 disabled:opacity-50"
               title={isPlaying ? "Pause audio" : "Play recording"}
             >
               {isPlaying ? (
@@ -825,9 +918,7 @@ export default function MeetingDetailPage() {
                 <button
                   key={fmt}
                   type="button"
-                  onClick={() =>
-                    meetingApi.downloadReportBlob(meeting.id, fmt, meeting.title)
-                  }
+                  onClick={() => handleDownloadReport(fmt)}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold uppercase text-white hover:bg-indigo-500"
                 >
                   <Download className="h-3.5 w-3.5" />

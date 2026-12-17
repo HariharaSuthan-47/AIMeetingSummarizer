@@ -279,9 +279,17 @@ export const meetingApi = {
       method: "POST",
     }),
 
-  getOriginalAudioUrl: (meetingId) => `${API_BASE_URL}/audio/${meetingId}/original`,
+  getOriginalAudioUrl: (meetingId) => {
+    const token = getAuthToken();
+    const base = `${API_BASE_URL}/audio/${meetingId}/original`;
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  },
 
-  getEnhancedAudioUrl: (meetingId) => `${API_BASE_URL}/audio/${meetingId}/enhanced`,
+  getEnhancedAudioUrl: (meetingId) => {
+    const token = getAuthToken();
+    const base = `${API_BASE_URL}/audio/${meetingId}/enhanced`;
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  },
 
   fetchAuthenticatedAudioBlobUrl: async (meetingId, type = "original", options = {}) => {
     const endpoint =
@@ -338,7 +346,6 @@ export const meetingApi = {
 
   previewReport: (meetingId) => apiJson(`/meetings/${meetingId}/reports/preview`),
 
-  // Updated: appends token query param if opened directly, though downloadReportBlob is recommended
   getReportDownloadUrl: (meetingId, format) => {
     const token = getAuthToken();
     const base = `${API_BASE_URL}/meetings/${meetingId}/reports/${format.toLowerCase()}`;

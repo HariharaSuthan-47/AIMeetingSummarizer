@@ -170,6 +170,24 @@ class GeminiService:
         formatted_duration = _format_duration(meeting.duration_seconds)
         participants = sorted(list({seg.speaker for seg in meeting.transcript}))
 
+        # Detect language from meeting record (adjust field name if different, e.g., detected_language)
+        lang_code = (getattr(meeting, "language", None) or "en").lower()
+        is_tamil = lang_code in ("ta", "tamil")
+
+        if is_tamil:
+            language_instruction = (
+                "8. OUTPUT LANGUAGE: Write ALL summary fields (meeting_overview, "
+                "main_discussion_points, important_topics, decisions_made, action_items tasks, "
+                "task_assignments, deadlines, important_questions, pending_issues, and "
+                "final_meeting_summary) strictly in clear, natural TAMIL (தமிழ்). "
+                "Keep technical terms, product names, and speaker names in English where appropriate."
+            )
+        else:
+            language_instruction = (
+                "8. OUTPUT LANGUAGE: Write all summary fields clearly in English, "
+                "preserving Tamil or English terms accurately where spoken."
+            )
+
         transcript_lines = [
             f"[{_format_timestamp(seg.start_time)} - {_format_timestamp(seg.end_time)}] {seg.speaker}"
             f"{' [IMPORTANT]' if getattr(seg, 'is_important', False) else ''}: {seg.text}"
@@ -190,12 +208,13 @@ You are an expert executive meeting analyst. Analyze the following meeting trans
 
 STRICT RULES:
 1. Base every single point ONLY on the provided transcript and user notes. Do NOT invent or assume facts.
-2. Preserve Tamil or English terms accurately where spoken.
+2. Preserve speaker names accurately.
 3. Separate concrete decisions made from general discussion topics.
 4. For action_items (list of objects with keys "task", "owner", "deadline"), explicitly identify the responsible speaker and deadline ONLY if mentioned in the transcript; otherwise write "Unassigned" or "No deadline specified".
 5. Also populate task_assignments (human-readable strings summarizing who owns which task) and deadlines (explicitly mentioned due dates or "No specific deadlines mentioned" if none).
 6. Avoid repeating the exact same sentence across multiple sections.
 7. Return strictly valid JSON matching the required schema.
+{language_instruction}
 
 MEETING METADATA:
 - Meeting Title: {meeting.title}

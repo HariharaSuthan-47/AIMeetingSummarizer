@@ -52,16 +52,22 @@ export default function Navbar() {
     navigate("/");
   };
 
+  const widthClass = collapsed ? "md:w-[72px]" : "md:w-56 lg:w-60";
+
   return (
     <>
-      {/* Floating Desktop Left Sidebar (md and up) */}
+      {/* Spacer so main content doesn't slide under the fixed sidebar */}
+      <div
+        aria-hidden="true"
+        className={`hidden md:block md:shrink-0 md:ml-3.5 transition-all duration-300 ${widthClass}`}
+      />
+
+      {/* Frozen / Fixed Floating Desktop Left Sidebar (md and up) */}
       <aside
-        className={`hidden md:flex md:flex-col md:justify-between md:sticky md:top-3.5 md:my-3.5 md:ml-3.5 md:h-[calc(100vh-1.75rem)] shrink-0 rounded-3xl border border-slate-200/80 bg-white/85 backdrop-blur-2xl shadow-xl shadow-slate-900/10 dark:border-indigo-500/20 dark:bg-[#12121C]/90 dark:shadow-2xl dark:shadow-black/60 transition-all duration-300 z-40 ${
-          collapsed ? "w-[76px]" : "w-64"
-        }`}
+        className={`hidden md:flex md:flex-col md:justify-between md:fixed md:top-3.5 md:bottom-3.5 md:left-3.5 shrink-0 rounded-3xl border border-slate-200/80 bg-white/85 backdrop-blur-2xl shadow-xl shadow-slate-900/10 dark:border-indigo-500/20 dark:bg-[#12121C]/90 dark:shadow-2xl dark:shadow-black/60 transition-all duration-300 z-40 ${widthClass}`}
       >
         {/* Top: Brand + Collapse Toggle + Nav Links */}
-        <div className="flex flex-col gap-5 overflow-y-auto p-3.5">
+        <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-3">
           {/* Brand Row */}
           <div className="flex items-center justify-between gap-2 px-1 pt-1">
             <Link to="/dashboard" className="flex items-center gap-2.5 overflow-hidden">
@@ -114,7 +120,7 @@ export default function Navbar() {
           )}
 
           {/* Navigation Links */}
-          <nav className="flex flex-col gap-1.5">
+          <nav className="flex flex-col gap-1">
             {!collapsed && (
               <span className="px-3 pb-1 text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
                 Workspace
@@ -144,7 +150,7 @@ export default function Navbar() {
         </div>
 
         {/* Bottom: API Status, Theme Toggle & Logout */}
-        <div className="flex flex-col gap-2 border-t border-slate-200/70 p-3.5 dark:border-white/10">
+        <div className="flex shrink-0 flex-col gap-2 border-t border-slate-200/70 p-3 dark:border-white/10">
           {/* API Status */}
           <div
             className={`flex items-center gap-2 rounded-2xl border px-3 py-2 text-xs font-medium ${
