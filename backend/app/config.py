@@ -101,15 +101,24 @@ class Settings(BaseSettings):
 
         value = self.CORS_ORIGINS.strip()
         if value == "*":
-            return ["*"]
-        if value.startswith("["):
+            origins = ["*"]
+        elif value.startswith("["):
             try:
                 parsed = json.loads(value)
-                if isinstance(parsed, list):
-                    return [str(origin).strip().strip('"') for origin in parsed if str(origin).strip()]
+                origins = (
+                    [str(origin).strip().strip('"') for origin in parsed if str(origin).strip()]
+                    if isinstance(parsed, list)
+                    else []
+                )
             except json.JSONDecodeError:
-                pass
-        return [origin.strip().strip('"') for origin in value.split(",") if origin.strip().strip('"')]
+                origins = []
+        else:
+            origins = [origin.strip().strip('"') for origin in value.split(",") if origin.strip().strip('"')]
+
+        production_origin = "https://ai-meeting-summarizer-sb27.vercel.app"
+        if self.APP_ENV.strip().lower() == "production" and production_origin not in origins:
+            origins.append(production_origin)
+        return origins
 
     def ensure_directories(self) -> None:
         for path_str in (
