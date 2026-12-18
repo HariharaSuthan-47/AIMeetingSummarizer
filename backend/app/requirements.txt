@@ -9,6 +9,7 @@ soundfile
 noisereduce
 scipy
 numpy
+imageio-ffmpeg
 google-genai
 reportlab
 python-docx

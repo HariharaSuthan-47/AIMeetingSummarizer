@@ -12,6 +12,7 @@ soundfile
 noisereduce
 numpy
 scipy
+imageio-ffmpeg
 
 # Speech Transcription & Speaker Diarization
 faster-whisper
