@@ -52,3 +52,98 @@ Run `npm --prefix frontend run dev` for the development server, or
 
 Use `python start_dev.py` from the repository root to start the backend. The
 launcher imports `backend.app.main:app` and uses the root `.env` file.
+
+## Vercel frontend + Railway backend
+
+This deployment uses Vercel for the React frontend and Railway for the
+persistent FastAPI backend. Railway supports the backend WebSocket and long-running
+processing workflows that Vercel serverless functions do not reliably support.
+
+### 1. Prepare Supabase
+
+1. Create a Supabase project.
+2. Run `supabase/migrations/20261212000000_initial_meetmind_schema.sql` in the
+   Supabase SQL Editor.
+3. In **Project Settings → API**, copy the project URL, anon/public key, and
+   service-role key.
+4. Keep the service-role key private; it is only used by the Railway backend.
+
+### 2. Deploy the backend to Railway
+
+1. Create a new project in Railway and deploy this Git repository.
+2. Set the service **Root Directory** to `backend`.
+3. Railway uses `backend/railway.json` for the build and start commands.
+4. Add these variables in **Railway → Variables**:
+
+   - `SUPABASE_URL=https://<project>.supabase.co`
+   - `SUPABASE_KEY=<supabase-service-role-key>`
+   - `GEMINI_API_KEY=<gemini-key>`
+   - `CORS_ORIGINS=https://<frontend-project>.vercel.app`
+   - `APP_ENV=production`
+   - `ENVIRONMENT=production`
+   - `ENABLE_DIARIZATION=false`
+   - `MAX_UPLOAD_MB=50`
+
+5. Generate a public Railway domain under **Settings → Networking**.
+6. Deploy the service and verify:
+
+   `https://<railway-domain>/api/v1/health`
+
+The Railway start command is:
+
+```text
+uvicorn api.index:app --host 0.0.0.0 --port $PORT
+```
+
+The backend uses `backend/requirements.txt` and the persistent process is
+configured by `backend/railway.json`.
+
+### 3. Deploy the frontend to Vercel
+
+1. Create a separate Vercel project from the same Git repository.
+2. Set the Vercel **Root Directory** to `frontend`.
+3. Use these build settings:
+
+   - Framework Preset: Vite
+   - Build Command: `npm run build`
+   - Output Directory: `dist`
+
+4. Add these variables in **Vercel → Settings → Environment Variables**:
+
+   - `VITE_API_BASE_URL=https://<railway-domain>/api/v1`
+   - `VITE_SUPABASE_URL=https://<project>.supabase.co`
+   - `VITE_SUPABASE_ANON_KEY=<supabase-anon-key>`
+
+5. Deploy the frontend project. The frontend URL will be similar to:
+
+   `https://<frontend-project>.vercel.app`
+
+The frontend uses `frontend/vercel.json` for SPA rewrites.
+
+### 4. Finish CORS and Supabase URLs
+
+1. In Railway, change `CORS_ORIGINS` to the exact frontend URL:
+
+   `https://<frontend-project>.vercel.app`
+
+2. Redeploy the Railway backend.
+3. In Supabase, set **Authentication → URL Configuration → Site URL** to the
+   frontend URL.
+4. Add `https://<frontend-project>.vercel.app/**` to **Redirect URLs**.
+5. Redeploy the Vercel frontend if its environment variables changed.
+
+For custom domains, use comma-separated exact origins in `CORS_ORIGINS`.
+
+### 5. Verify the deployment
+
+Test the backend health endpoint, then open the frontend and verify:
+
+- Supabase login or anonymous authentication
+- Meeting creation and listing
+- Media upload and processing
+- Live recording and WebSocket connection
+- Report generation
+
+A `CORS` error usually means `CORS_ORIGINS` does not exactly match the Vercel
+frontend URL. A `404` from the backend usually means the Railway Root Directory
+is not `backend` or the public domain is incorrect.

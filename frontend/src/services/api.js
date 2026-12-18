@@ -159,7 +159,12 @@ async function apiJson(endpoint, options = {}) {
   return response.json();
 }
 
-function uploadWithProgress(endpoint, formData, { onProgress, signal, fallbackError } = {}) {
+function uploadWithProgress(
+  endpoint,
+  formData,
+  { onProgress, signal, fallbackError } = {},
+  hasRetried = false
+) {
   return new Promise((resolve, reject) => {
     getFreshAuthToken()
       .then((token) => {
@@ -190,7 +195,7 @@ function uploadWithProgress(endpoint, formData, { onProgress, signal, fallbackEr
           signal.addEventListener("abort", () => xhr.abort(), { once: true });
         }
 
-        xhr.onload = () => {
+        xhr.onload = async () => {
           let data = {};
           try {
             data = JSON.parse(xhr.responseText || "{}");
@@ -201,11 +206,32 @@ function uploadWithProgress(endpoint, formData, { onProgress, signal, fallbackEr
           if (xhr.status >= 200 && xhr.status < 300) {
             if (typeof onProgress === "function") onProgress(100);
             resolve(data);
-          } else {
-            reject(
-              new Error(data.detail || `${fallbackError || "Upload failed"} (${xhr.status})`)
-            );
+            return;
           }
+
+          // Retry once with forced Supabase session refresh on 401
+          if (xhr.status === 401 && !hasRetried && supabase) {
+            try {
+              const { data: refreshed } = await supabase.auth.refreshSession();
+              const newToken = refreshed?.session?.access_token;
+              if (newToken && newToken !== token) {
+                const retryResult = await uploadWithProgress(
+                  endpoint,
+                  formData,
+                  { onProgress, signal, fallbackError },
+                  true
+                );
+                resolve(retryResult);
+                return;
+              }
+            } catch {
+              // Fall through to reject with original 401 error
+            }
+          }
+
+          reject(
+            new Error(data.detail || `${fallbackError || "Upload failed"} (${xhr.status})`)
+          );
         };
 
         xhr.onerror = () => reject(new Error("Network error while uploading file."));
