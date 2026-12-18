@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import logging
+import secrets
 import shutil
 import threading
 import time
@@ -331,6 +332,46 @@ def _run_chunk_pipeline(
 @router.get("/health")
 async def health_check():
     return {"status": "healthy", "service": settings.APP_NAME, "version": settings.APP_VERSION}
+
+
+@router.post("/auth/guest")
+async def create_guest_session():
+    """Create a real Supabase auth session without requiring anonymous auth."""
+    client = storage_service.client
+    if client is None:
+        raise HTTPException(status_code=503, detail="Supabase authentication is not configured.")
+
+    guest_id = secrets.token_hex(12)
+    email = f"guest-{guest_id}@meetmind.local"
+    password = secrets.token_urlsafe(32)
+
+    try:
+        client.auth.admin.create_user(
+            {
+                "email": email,
+                "password": password,
+                "email_confirm": True,
+                "user_metadata": {"is_guest": True},
+            }
+        )
+        auth_response = client.auth.sign_in_with_password(
+            {"email": email, "password": password}
+        )
+        session = getattr(auth_response, "session", None)
+        if session is None:
+            raise RuntimeError("Supabase did not return a guest session.")
+        return {
+            "access_token": session.access_token,
+            "refresh_token": session.refresh_token,
+            "expires_in": session.expires_in,
+            "user": {"id": session.user.id},
+        }
+    except Exception as exc:
+        logger.exception("Guest Supabase session creation failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not create a guest Supabase session. Please retry.",
+        ) from exc
 
 
 @router.websocket("/ws/meetings/{meeting_id}")

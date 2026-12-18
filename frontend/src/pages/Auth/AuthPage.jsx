@@ -14,6 +14,7 @@ import {
   CheckCircle2
 } from "lucide-react";
 import { supabase } from "../../supabaseClient";
+import { apiRequest } from "../../services/api";
 
 export default function AuthPage() {
   const [searchParams] = useSearchParams();
@@ -54,13 +55,19 @@ export default function AuthPage() {
     setOauthLoading("guest");
     setStatus({ type: "", text: "" });
 
-    const { error } = await supabase.auth.signInAnonymously();
+    try {
+      const response = await apiRequest("/auth/guest", { method: "POST" });
+      const guestSession = await response.json();
+      const { error } = await supabase.auth.setSession({
+        access_token: guestSession.access_token,
+        refresh_token: guestSession.refresh_token,
+      });
 
-    if (error) {
+      if (error) throw error;
+      navigate("/");
+    } catch (error) {
       setStatus({ type: "error", text: error.message });
       setOauthLoading("");
-    } else {
-      navigate("/");
     }
   };
 
