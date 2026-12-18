@@ -779,7 +779,7 @@ async def generate_meeting_summary(
     try:
         summary = await asyncio.wait_for(
             asyncio.to_thread(gemini_service.generate_structured_summary, session),
-            timeout=30,
+            timeout=150,
         )
         updated = await session_manager.set_summary(meeting_id, summary)
         storage_service.save_meeting(updated or session, user_id=current_user_id)
@@ -989,7 +989,7 @@ async def summarize_uploaded_document(
     try:
         summary = await asyncio.wait_for(
             asyncio.to_thread(gemini_service.generate_document_summary, doc),
-            timeout=30,
+            timeout=150,
         )
         updated = await asyncio.to_thread(document_service.save_summary, doc_id, summary)
         return {
