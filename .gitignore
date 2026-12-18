@@ -62,3 +62,7 @@ documents/
 storage/audio_raw/
 storage/documents/
 storage/*.json
+
+# Keep the frontend documents page while ignoring runtime document data.
+!frontend/src/pages/Documents/
+!frontend/src/pages/Documents/*.jsx
