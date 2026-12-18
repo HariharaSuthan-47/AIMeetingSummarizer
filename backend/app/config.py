@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     PORT: int = 8000
 
     # CORS
+    ALLOWED_ORIGINS: str = ""
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # Storage paths
@@ -99,7 +100,7 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         import json
 
-        value = self.CORS_ORIGINS.strip()
+        value = (self.ALLOWED_ORIGINS or self.CORS_ORIGINS).strip()
         if value == "*":
             origins = ["*"]
         elif value.startswith("["):

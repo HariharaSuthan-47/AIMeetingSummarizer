@@ -777,12 +777,18 @@ async def generate_meeting_summary(
         )
 
     try:
-        summary = await asyncio.to_thread(
-            gemini_service.generate_structured_summary, session
+        summary = await asyncio.wait_for(
+            asyncio.to_thread(gemini_service.generate_structured_summary, session),
+            timeout=30,
         )
         updated = await session_manager.set_summary(meeting_id, summary)
         storage_service.save_meeting(updated or session, user_id=current_user_id)
         return {"summary": summary, "cached": False}
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=504,
+            detail="AI summarization timed out. Please retry.",
+        )
     except Exception as exc:
         logger.exception("Gemini summarization failed")
         raise HTTPException(status_code=502, detail=f"AI Summarization failed: {str(exc)}")
@@ -981,13 +987,21 @@ async def summarize_uploaded_document(
         }
 
     try:
-        summary = await asyncio.to_thread(gemini_service.generate_document_summary, doc)
+        summary = await asyncio.wait_for(
+            asyncio.to_thread(gemini_service.generate_document_summary, doc),
+            timeout=30,
+        )
         updated = await asyncio.to_thread(document_service.save_summary, doc_id, summary)
         return {
             "document": _serialize_doc_meta(updated or doc),
             "summary": summary.model_dump(),
             "cached": False,
         }
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=504,
+            detail="AI summarization timed out. Please retry.",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:

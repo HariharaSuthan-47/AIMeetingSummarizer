@@ -1,14 +1,27 @@
 import { supabase } from "../supabaseClient";
 
-const rawBaseUrl = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
+const configuredBaseUrl =
+  import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL;
+const rawBaseUrl =
+  configuredBaseUrl ||
+  (import.meta.env.DEV ? "http://127.0.0.1:8000/api/v1" : "");
 const trimmedBaseUrl = rawBaseUrl.replace(/\/+$/, "");
-export const API_BASE_URL = trimmedBaseUrl.endsWith("/api/v1")
-  ? trimmedBaseUrl
-  : `${trimmedBaseUrl}/api/v1`;
+export const API_BASE_URL = trimmedBaseUrl
+  ? trimmedBaseUrl.endsWith("/api/v1")
+    ? trimmedBaseUrl
+    : `${trimmedBaseUrl}/api/v1`
+  : "";
 
 function normalizeEndpoint(endpoint) {
   const cleanEndpoint = endpoint.replace(/^\/api\/v1/, "");
   return cleanEndpoint.startsWith("/") ? cleanEndpoint : `/${cleanEndpoint}`;
+}
+
+function requireApiBaseUrl() {
+  if (!API_BASE_URL) {
+    throw new Error("VITE_API_URL is not configured for this production build.");
+  }
+  return API_BASE_URL;
 }
 
 function readLocalAuthEntry() {
@@ -90,9 +103,10 @@ export async function getFreshAuthToken() {
 }
 
 export function getWebSocketUrl(meetingId) {
-  const resolvedBase = API_BASE_URL.startsWith("http")
-    ? API_BASE_URL
-    : `${window.location.origin}${normalizeEndpoint(API_BASE_URL)}`;
+  const apiBaseUrl = requireApiBaseUrl();
+  const resolvedBase = apiBaseUrl.startsWith("http")
+    ? apiBaseUrl
+    : `${window.location.origin}${normalizeEndpoint(apiBaseUrl)}`;
 
   const wsBase = resolvedBase.replace(/^http/, "ws");
   const token = getAuthToken();
@@ -106,7 +120,7 @@ export async function getFreshWebSocketUrl(meetingId) {
 }
 
 export async function apiRequest(endpoint, options = {}) {
-  const url = `${API_BASE_URL}${normalizeEndpoint(endpoint)}`;
+  const url = `${requireApiBaseUrl()}${normalizeEndpoint(endpoint)}`;
   const isFormData = options.body instanceof FormData;
   const token = await getFreshAuthToken();
   const userId = getCurrentUserId();
@@ -171,7 +185,7 @@ function uploadWithProgress(
   return new Promise((resolve, reject) => {
     getFreshAuthToken()
       .then((token) => {
-        const url = `${API_BASE_URL}${normalizeEndpoint(endpoint)}`;
+        const url = `${requireApiBaseUrl()}${normalizeEndpoint(endpoint)}`;
         const xhr = new XMLHttpRequest();
         const userId = getCurrentUserId();
 
@@ -310,13 +324,13 @@ export const meetingApi = {
 
   getOriginalAudioUrl: (meetingId) => {
     const token = getAuthToken();
-    const base = `${API_BASE_URL}/audio/${meetingId}/original`;
+    const base = `${requireApiBaseUrl()}/audio/${meetingId}/original`;
     return token ? `${base}?token=${encodeURIComponent(token)}` : base;
   },
 
   getEnhancedAudioUrl: (meetingId) => {
     const token = getAuthToken();
-    const base = `${API_BASE_URL}/audio/${meetingId}/enhanced`;
+    const base = `${requireApiBaseUrl()}/audio/${meetingId}/enhanced`;
     return token ? `${base}?token=${encodeURIComponent(token)}` : base;
   },
 
@@ -377,7 +391,7 @@ export const meetingApi = {
 
   getReportDownloadUrl: (meetingId, format) => {
     const token = getAuthToken();
-    const base = `${API_BASE_URL}/meetings/${meetingId}/reports/${format.toLowerCase()}`;
+    const base = `${requireApiBaseUrl()}/meetings/${meetingId}/reports/${format.toLowerCase()}`;
     return token ? `${base}?token=${encodeURIComponent(token)}` : base;
   },
 
