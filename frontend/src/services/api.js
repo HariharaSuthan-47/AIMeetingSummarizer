@@ -1,7 +1,10 @@
 import { supabase } from "../supabaseClient";
 
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
-const API_BASE_URL = rawBaseUrl.replace(/\/+$/, "");
+const trimmedBaseUrl = rawBaseUrl.replace(/\/+$/, "");
+export const API_BASE_URL = trimmedBaseUrl.endsWith("/api/v1")
+  ? trimmedBaseUrl
+  : `${trimmedBaseUrl}/api/v1`;
 
 function normalizeEndpoint(endpoint) {
   const cleanEndpoint = endpoint.replace(/^\/api\/v1/, "");
@@ -405,8 +408,6 @@ export const meetingApi = {
       method: "DELETE",
     }),
 };
-
-export { API_BASE_URL };
 
 export const documentApi = {
   uploadDocument: (file, onProgress, signal) => {
