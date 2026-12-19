@@ -12,6 +12,11 @@ import {
   HardDrive,
   FileCode2,
   RefreshCw,
+  List,
+  Lightbulb,
+  AlignLeft,
+  Copy,
+  Check,
 } from "lucide-react";
 import { documentApi } from "../../services/api";
 
@@ -34,6 +39,80 @@ const getExtBadgeStyle = (ext) => {
   }
 };
 
+// Safely parse summary payload into 3 separated sections
+const parseSummarySections = (doc) => {
+  let raw = doc?.summary ?? doc;
+
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return {
+        shortSummary: raw.trim(),
+        bulletPoints: [],
+        importantPoints: [],
+      };
+    }
+  }
+
+  if (!raw || typeof raw !== "object") {
+    return {
+      shortSummary: "No summary available.",
+      bulletPoints: [],
+      importantPoints: [],
+    };
+  }
+
+  const shortSummary =
+    raw.short_summary ||
+    raw.shortSummary ||
+    raw.overview ||
+    (typeof raw.summary === "string" ? raw.summary : "") ||
+    "";
+
+  // Extract bullet points from explicit arrays or split detailed_summary
+  let bulletPoints = [];
+  if (Array.isArray(raw.bullet_points)) {
+    bulletPoints = raw.bullet_points;
+  } else if (Array.isArray(raw.bulletPoints)) {
+    bulletPoints = raw.bulletPoints;
+  } else if (Array.isArray(raw.highlights)) {
+    bulletPoints = raw.highlights;
+  } else if (typeof raw.detailed_summary === "string") {
+    bulletPoints = raw.detailed_summary
+      .split(/\n+/)
+      .map((line) => line.replace(/^[-*•]\s*/, "").trim())
+      .filter(Boolean);
+  } else if (typeof raw.detailedSummary === "string") {
+    bulletPoints = raw.detailedSummary
+      .split(/\n+/)
+      .map((line) => line.replace(/^[-*•]\s*/, "").trim())
+      .filter(Boolean);
+  }
+
+  // Extract important points from common backend keys
+  let importantPoints = [];
+  if (Array.isArray(raw.important_points)) {
+    importantPoints = raw.important_points;
+  } else if (Array.isArray(raw.importantPoints)) {
+    importantPoints = raw.importantPoints;
+  } else if (Array.isArray(raw.key_points)) {
+    importantPoints = raw.key_points;
+  } else if (Array.isArray(raw.keyPoints)) {
+    importantPoints = raw.keyPoints;
+  } else if (Array.isArray(raw.action_items)) {
+    importantPoints = raw.action_items;
+  } else if (Array.isArray(raw.decisions)) {
+    importantPoints = raw.decisions;
+  }
+
+  return {
+    shortSummary: shortSummary || "No short summary generated.",
+    bulletPoints,
+    importantPoints,
+  };
+};
+
 export default function DocumentLibraryPage() {
   const [documents, setDocuments] = useState([]);
   const [search, setSearch] = useState("");
@@ -45,6 +124,7 @@ export default function DocumentLibraryPage() {
   const [selectedDoc, setSelectedDoc] = useState(null);
   const [summarizingId, setSummarizingId] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [copied, setCopied] = useState(false);
   const fileInputRef = useRef(null);
 
   const fetchDocuments = async (query = "") => {
@@ -127,6 +207,21 @@ export default function DocumentLibraryPage() {
     }
   };
 
+  const handleCopySummary = (sections) => {
+    const textParts = [
+      `Short Summary:\n${sections.shortSummary}`,
+      sections.bulletPoints.length > 0
+        ? `\nBullet Points:\n${sections.bulletPoints.map((p) => `- ${p}`).join("\n")}`
+        : "",
+      sections.importantPoints.length > 0
+        ? `\nImportant Points:\n${sections.importantPoints.map((p) => `- ${p}`).join("\n")}`
+        : "",
+    ];
+    navigator.clipboard.writeText(textParts.filter(Boolean).join("\n"));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   const filteredDocs = documents.filter((doc) => {
     const title = doc.filename || doc.title || "";
     const ext = getFileExt(title);
@@ -144,6 +239,8 @@ export default function DocumentLibraryPage() {
       (d.status || "").toLowerCase().includes("summar") ||
       (d.status || "").toLowerCase().includes("ready")
   ).length;
+
+  const parsedSummary = selectedDoc ? parseSummarySections(selectedDoc) : null;
 
   return (
     <div className="min-h-full p-6 lg:p-8 max-w-6xl mx-auto text-white">
@@ -379,8 +476,8 @@ export default function DocumentLibraryPage() {
         </div>
       )}
 
-      {/* Slide-Over AI Summary Drawer */}
-      {selectedDoc && (
+      {/* Slide-Over AI Summary Drawer (3 Separated Sections) */}
+      {selectedDoc && parsedSummary && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm">
           <div className="w-full max-w-lg h-full bg-[#110d1b] border-l border-[#261f38] p-6 flex flex-col shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-[#261f38]">
@@ -397,21 +494,93 @@ export default function DocumentLibraryPage() {
                   </p>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedDoc(null)}
-                className="p-1.5 rounded-lg text-purple-200/60 hover:text-white hover:bg-white/10 transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => handleCopySummary(parsedSummary)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-purple-200/70 hover:text-white hover:bg-white/10 transition"
+                  title="Copy summary"
+                >
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copied ? "Copied" : "Copy"}
+                </button>
+                <button
+                  onClick={() => setSelectedDoc(null)}
+                  className="p-1.5 rounded-lg text-purple-200/60 hover:text-white hover:bg-white/10 transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto py-5">
-              <div className="p-4 rounded-xl bg-[#0a0712] border border-[#261f38]">
-                <pre className="text-sm text-purple-100/90 leading-relaxed whitespace-pre-wrap font-sans">
-                  {typeof selectedDoc.summary === "string"
-                    ? selectedDoc.summary
-                    : JSON.stringify(selectedDoc.summary || selectedDoc, null, 2)}
-                </pre>
+            <div className="flex-1 overflow-y-auto py-5 space-y-4">
+              {/* 1. Short Summary */}
+              <div className="p-4 rounded-xl bg-[#0a0712] border border-violet-500/25">
+                <div className="flex items-center gap-2 mb-2 text-violet-300">
+                  <AlignLeft className="w-4 h-4" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider">
+                    Short Summary
+                  </h3>
+                </div>
+                <p className="text-sm text-purple-100/90 leading-relaxed">
+                  {parsedSummary.shortSummary}
+                </p>
+              </div>
+
+              {/* 2. Bullet Points */}
+              <div className="p-4 rounded-xl bg-[#0a0712] border border-indigo-500/25">
+                <div className="flex items-center gap-2 mb-2.5 text-indigo-300">
+                  <List className="w-4 h-4" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider">
+                    Bullet Points
+                  </h3>
+                </div>
+                {parsedSummary.bulletPoints.length > 0 ? (
+                  <ul className="space-y-2 text-sm text-purple-100/85">
+                    {parsedSummary.bulletPoints.map((point, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 mt-2 shrink-0" />
+                        <span className="leading-relaxed">
+                          {typeof point === "string" ? point : JSON.stringify(point)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-purple-200/40 italic">
+                    No bullet points available.
+                  </p>
+                )}
+              </div>
+
+              {/* 3. Important Points */}
+              <div className="p-4 rounded-xl bg-[#0a0712] border border-emerald-500/25">
+                <div className="flex items-center gap-2 mb-2.5 text-emerald-300">
+                  <Lightbulb className="w-4 h-4" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider">
+                    Important Points
+                  </h3>
+                </div>
+                {parsedSummary.importantPoints.length > 0 ? (
+                  <ul className="space-y-2 text-sm text-purple-100/85">
+                    {parsedSummary.importantPoints.map((point, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mt-2 shrink-0" />
+                        <span className="leading-relaxed">
+                          {typeof point === "string" ? point : JSON.stringify(point)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-purple-200/40 italic">
+                    No separate important points returned by the API.
+                  </p>
+                )}
               </div>
             </div>
           </div>
